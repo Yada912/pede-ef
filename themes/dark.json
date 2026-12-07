@@ -1,0 +1,43 @@
+{
+  "name": "Studio Dark",
+  "mode": "Dark",
+  "colors": {
+    "canvas_bg": "#141518",
+    "panel_bg": "#1B1D22",
+    "surface_bg": "#23262D",
+    "surface_alt": "#2B2F38",
+    "toolbar_bg": "#181A1F",
+    "border": "#2F343E",
+    "border_strong": "#434A59",
+    "text_primary": "#E6E9EF",
+    "text_muted": "#9AA2B1",
+    "accent": "#3B82F6",
+    "accent_hover": "#60A5FA",
+    "selection_fill": "#3B82F644",
+    "selection_stroke": "#60A5FA",
+    "danger": "#EF4444",
+    "warning": "#F59E0B",
+    "success": "#10B981"
+  },
+  "metrics": {
+    "rounding": 2.0,
+    "border_width": 1.0,
+    "spacing": 6.0,
+    "toolbar_height": 34.0,
+    "panel_padding": 8.0
+  },
+  "typography": {
+    "ui_font_family": "Segoe UI",
+    "mono_font_family": "Consolas",
+    "ui_font_size": 13.0,
+    "mono_font_size": 12.0,
+    "custom_font_path": null
+  },
+  "zoom": {
+    "default_zoom": 1.0,
+    "min_zoom": 0.1,
+    "max_zoom": 12.0,
+    "step_factor": 1.15,
+    "wheel_sensitivity": 0.0025
+  }
+}

@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pede-ef-plugin-api",
+    "crates/pede-ef-core",
+    "crates/pede-ef-render",
+    "crates/pede-ef-mcp",
+    "crates/pede-ef-ui",
+    "crates/pede-ef-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Portable high-performance Rust PDF editor, manipulator, and MCP server engineered for multi-gigabyte, multi-thousand-page PDFs."
+repository = "https://github.com/Yada912/pede-ef"
+homepage = "https://github.com/Yada912/pede-ef#readme"
+readme = "README.md"
+keywords = ["pdf", "pdf-editor", "rust", "mcp", "egui"]
+categories = ["multimedia", "command-line-utilities", "gui"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+arboard = "3.7"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive"] }
+eframe = "0.38"
+egui = "0.38"
+egui_dock = { version = "0.23", features = ["serde"] }
+fontdb = "0.24"
+hex = "0.4"
+image = "0.25"
+lopdf = { version = "0.48", features = ["embed_image"] }
+lru = "0.19"
+memmap2 = "0.9"
+notify = "9.0"
+pdfium-render = "0.9"
+rfd = "0.18"
+rmcp = { version = "3.12", features = ["server", "macros", "schemars", "transport-io"] }
+schemars = "1.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["full"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = false

@@ -1,0 +1,22 @@
+[package]
+name = "pede-ef-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_dock.workspace = true
+fontdb.workspace = true
+image.workspace = true
+lopdf.workspace = true
+notify.workspace = true
+pede-ef-core = { path = "../pede-ef-core" }
+pede-ef-plugin-api = { path = "../pede-ef-plugin-api" }
+pede-ef-render = { path = "../pede-ef-render" }
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true

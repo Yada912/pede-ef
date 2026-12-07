@@ -1,0 +1,43 @@
+{
+  "name": "Drafting Light",
+  "mode": "Light",
+  "colors": {
+    "canvas_bg": "#E5E7EB",
+    "panel_bg": "#F4F5F7",
+    "surface_bg": "#FFFFFF",
+    "surface_alt": "#EAECEF",
+    "toolbar_bg": "#F8F9FA",
+    "border": "#D1D5DB",
+    "border_strong": "#9CA3AF",
+    "text_primary": "#111827",
+    "text_muted": "#6B7280",
+    "accent": "#2563EB",
+    "accent_hover": "#1D4ED8",
+    "selection_fill": "#2563EB33",
+    "selection_stroke": "#2563EB",
+    "danger": "#DC2626",
+    "warning": "#D97706",
+    "success": "#059669"
+  },
+  "metrics": {
+    "rounding": 2.0,
+    "border_width": 1.0,
+    "spacing": 6.0,
+    "toolbar_height": 34.0,
+    "panel_padding": 8.0
+  },
+  "typography": {
+    "ui_font_family": "Segoe UI",
+    "mono_font_family": "Consolas",
+    "ui_font_size": 13.0,
+    "mono_font_size": 12.0,
+    "custom_font_path": null
+  },
+  "zoom": {
+    "default_zoom": 1.0,
+    "min_zoom": 0.1,
+    "max_zoom": 12.0,
+    "step_factor": 1.15,
+    "wheel_sensitivity": 0.0025
+  }
+}

@@ -1,0 +1,9 @@
+target/
+dist/
+vendor/pdfium/
+workspace_layout.json
+tasks/
+*.pedeef.tmp
+**/*.rs.bk
+.DS_Store
+Thumbs.db

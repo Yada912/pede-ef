@@ -1,0 +1,1379 @@
+pub mod cache;
+pub mod fallback;
+pub mod worker;
+
+pub use cache::{CacheStats, CachedFrame, RenderCache, TileCacheKey};
+pub use worker::{RenderJob, RenderOutput, RenderWorker};
+
+use lopdf::Document;
+use pdfium_render::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisualObjectKind {
+    Text,
+    Image,
+    Path,
+    Form,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualPageObject {
+    pub object_index: usize,
+    pub kind: VisualObjectKind,
+    /// Bottom-left X in PDF points.
+    pub x_pt: f64,
+    /// Bottom-left Y in PDF points (standard PDF coordinate system).
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub text: Option<String>,
+    pub font_name: Option<String>,
+    pub font_size_pt: Option<f32>,
+    pub visible: bool,
+    pub has_embedded_font: bool,
+    pub fill_rgba: Option<[u8; 4]>,
+    pub stroke_rgba: Option<[u8; 4]>,
+    pub stroke_width_pt: f32,
+    pub is_filled: bool,
+    pub is_stroked: bool,
+    pub rotation_deg: f32,
+    pub image_signature: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ObjectStyleUpdate {
+    pub fill_rgba: Option<[u8; 4]>,
+    pub fill_enabled: Option<bool>,
+    pub stroke_rgba: Option<[u8; 4]>,
+    pub stroke_enabled: Option<bool>,
+    pub stroke_width_pt: Option<f32>,
+    pub font_size_pt: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShapeSpec {
+    pub kind: ShapeKind,
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub fill_rgba: Option<[u8; 4]>,
+    pub stroke_rgba: Option<[u8; 4]>,
+    pub stroke_width_pt: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PageVisualLayout {
+    pub page_index: usize,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub objects: Vec<VisualPageObject>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlignEdge {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    CenterV,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ObjectTransform {
+    Translate { dx_pt: f64, dy_pt: f64 },
+    Scale { sx: f32, sy: f32 },
+    RotateDeg(f32),
+    FlipHorizontal,
+    FlipVertical,
+    Align(AlignEdge),
+    SetBounds {
+        x_pt: f64,
+        y_pt: f64,
+        width_pt: f64,
+        height_pt: f64,
+    },
+    Delete,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextEditOutcome {
+    pub applied_text: String,
+    pub missing_chars: Vec<char>,
+    pub used_original_font: bool,
+    pub font_name: String,
+}
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error("PDF render error: {0}")]
+    Render(String),
+    #[error("Core PDF error: {0}")]
+    Core(#[from] pede_ef_core::CoreError),
+}
+
+static PDFIUM_INIT: OnceLock<Option<String>> = OnceLock::new();
+static PDFIUM_INSTANCE: OnceLock<Mutex<Pdfium>> = OnceLock::new();
+
+pub struct HybridRenderer {
+    pdfium_available: bool,
+    pdfium_path: Option<String>,
+}
+
+impl HybridRenderer {
+    pub fn new() -> Self {
+        let found = PDFIUM_INIT.get_or_init(|| {
+            for candidate in candidate_pdfium_paths() {
+                if candidate.is_file() {
+                    if let Ok(bindings) = Pdfium::bind_to_library(&candidate) {
+                        let _ = PDFIUM_INSTANCE.set(Mutex::new(Pdfium::new(bindings)));
+                        return Some(candidate.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if let Ok(bindings) = Pdfium::bind_to_system_library() {
+                let _ = PDFIUM_INSTANCE.set(Mutex::new(Pdfium::new(bindings)));
+                return Some("system pdfium".to_string());
+            }
+            None
+        });
+
+        Self {
+            pdfium_available: found.is_some() && PDFIUM_INSTANCE.get().is_some(),
+            pdfium_path: found.clone(),
+        }
+    }
+
+    pub fn is_pdfium_active(&self) -> bool {
+        self.pdfium_available
+    }
+
+    pub fn pdfium_source(&self) -> Option<&str> {
+        self.pdfium_path.as_deref()
+    }
+
+    pub fn render_page_bytes(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        zoom: f32,
+    ) -> Result<CachedFrame, RenderError> {
+        if let Some(lock) = PDFIUM_INSTANCE.get() {
+            if let Ok(pdfium) = lock.lock() {
+                if let Ok(doc) = pdfium.load_pdf_from_byte_slice(pdf_bytes, None) {
+                    if let Ok(page) = doc.pages().get(page_index as PdfPageIndex) {
+                        let scale = zoom.clamp(0.1, 12.0) * 96.0 / 72.0;
+                        let target_w = (page.width().value * scale).round().clamp(16.0, 8192.0) as i32;
+                        let target_h = (page.height().value * scale).round().clamp(16.0, 8192.0) as i32;
+                        let cfg = PdfRenderConfig::new()
+                            .set_fixed_size(target_w, target_h)
+                            .set_reverse_byte_order(true);
+                        if let Ok(bitmap) = page.render_with_config(&cfg) {
+                            let rgba = bitmap.as_raw_bytes();
+                            return Ok(CachedFrame {
+                                width: bitmap.width() as u32,
+                                height: bitmap.height() as u32,
+                                rgba,
+                                used_pdfium: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let doc = Document::load_mem(pdf_bytes).map_err(pede_ef_core::CoreError::from)?;
+        Ok(fallback::render_wireframe_page(&doc, page_index, zoom))
+    }
+
+    /// Renders ONLY the requested viewport tile `[tile_x, tile_y, tile_w, tile_h]` at `zoom`
+    /// using PDFium origin offset + fixed tile bitmap size so high-zoom blueprints stay fast.
+    pub fn render_tile_bytes(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        zoom: f32,
+        tile_rect_px: [u32; 4],
+    ) -> Result<CachedFrame, RenderError> {
+        let [tx, ty, tw, th] = tile_rect_px;
+        let tw = tw.clamp(16, 4096) as i32;
+        let th = th.clamp(16, 4096) as i32;
+
+        if let Some(lock) = PDFIUM_INSTANCE.get() {
+            if let Ok(pdfium) = lock.lock() {
+                if let Ok(doc) = pdfium.load_pdf_from_byte_slice(pdf_bytes, None) {
+                    if let Ok(page) = doc.pages().get(page_index as PdfPageIndex) {
+                        let scale = zoom.clamp(0.1, 12.0) * 96.0 / 72.0;
+                        let cfg = PdfRenderConfig::new()
+                            .set_fixed_size(tw, th)
+                            .scale_page_by_factor(scale)
+                            .set_origin(-(tx as i32), -(ty as i32))
+                            .set_reverse_byte_order(true);
+                        if let Ok(bitmap) = page.render_with_config(&cfg) {
+                            let rgba = bitmap.as_raw_bytes();
+                            return Ok(CachedFrame {
+                                width: bitmap.width() as u32,
+                                height: bitmap.height() as u32,
+                                rgba,
+                                used_pdfium: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.render_page_bytes(pdf_bytes, page_index, zoom)
+    }
+
+    pub fn render_thumbnail_bytes(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        max_px: u32,
+    ) -> Result<CachedFrame, RenderError> {
+        if let Some(lock) = PDFIUM_INSTANCE.get() {
+            if let Ok(pdfium) = lock.lock() {
+                if let Ok(doc) = pdfium.load_pdf_from_byte_slice(pdf_bytes, None) {
+                    if let Ok(page) = doc.pages().get(page_index as PdfPageIndex) {
+                        let cfg = PdfRenderConfig::new()
+                            .thumbnail(max_px.clamp(32, 512) as i32)
+                            .set_reverse_byte_order(true);
+                        if let Ok(bitmap) = page.render_with_config(&cfg) {
+                            let rgba = bitmap.as_raw_bytes();
+                            return Ok(CachedFrame {
+                                width: bitmap.width() as u32,
+                                height: bitmap.height() as u32,
+                                rgba,
+                                used_pdfium: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let doc = Document::load_mem(pdf_bytes).map_err(pede_ef_core::CoreError::from)?;
+        Ok(fallback::render_wireframe_page(&doc, page_index, 0.25))
+    }
+
+    /// Inspect every visible object on `page_index` using PDFium's exact layout
+    /// bounds (skipping invisible `3 Tr` / OCR text layers), or fall back to
+    /// `pede-ef-core` stream inspection when PDFium is unavailable.
+    pub fn inspect_page_visual_objects(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+    ) -> Result<PageVisualLayout, RenderError> {
+        if self.pdfium_available {
+            if let Some(mutex) = PDFIUM_INSTANCE.get() {
+                if let Ok(pdfium) = mutex.lock() {
+                    if let Ok(doc) = pdfium.load_pdf_from_byte_slice(pdf_bytes, None) {
+                        if let Ok(page) = doc.pages().get(page_index as PdfPageIndex) {
+                            let width_pt = page.width().value as f64;
+                            let height_pt = page.height().value as f64;
+                            let mut objects = Vec::new();
+                            for (object_index, obj) in page.objects().iter().enumerate() {
+                                let bounds = match obj.bounds() {
+                                    Ok(q) => q.to_rect(),
+                                    Err(_) => continue,
+                                };
+                                let x_pt = bounds.left().value as f64;
+                                let y_pt = bounds.bottom().value as f64;
+                                let w_pt = bounds.width().value as f64;
+                                let h_pt = bounds.height().value as f64;
+                                if w_pt < 0.05 && h_pt < 0.05 {
+                                    continue;
+                                }
+                                let fill_rgba = obj
+                                    .fill_color()
+                                    .ok()
+                                    .map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+                                let stroke_rgba = obj
+                                    .stroke_color()
+                                    .ok()
+                                    .map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+                                let stroke_width_pt =
+                                    obj.stroke_width().map(|w| w.value).unwrap_or(1.0);
+                                let rotation_deg = obj
+                                    .matrix()
+                                    .map(|m| m.b().atan2(m.a()).to_degrees())
+                                    .unwrap_or(0.0);
+
+                                match obj {
+                                    PdfPageObject::Text(text_obj) => {
+                                        let mode = text_obj.render_mode();
+                                        if matches!(
+                                            mode,
+                                            PdfPageTextRenderMode::Invisible
+                                                | PdfPageTextRenderMode::InvisibleClipping
+                                        ) {
+                                            continue;
+                                        }
+                                        let text = text_obj.text();
+                                        if text.trim().is_empty() {
+                                            continue;
+                                        }
+                                        let font = text_obj.font();
+                                        let font_name = font.name();
+                                        let has_embedded_font = font.is_embedded().unwrap_or(false);
+                                        let font_size_pt = text_obj.scaled_font_size().value;
+                                        objects.push(VisualPageObject {
+                                            object_index,
+                                            kind: VisualObjectKind::Text,
+                                            x_pt,
+                                            y_pt,
+                                            width_pt: w_pt,
+                                            height_pt: h_pt,
+                                            text: Some(text),
+                                            font_name: Some(font_name),
+                                            font_size_pt: Some(font_size_pt),
+                                            visible: true,
+                                            has_embedded_font,
+                                            fill_rgba,
+                                            stroke_rgba,
+                                            stroke_width_pt,
+                                            is_filled: true,
+                                            is_stroked: false,
+                                            rotation_deg,
+                                            image_signature: None,
+                                        });
+                                    }
+                                    PdfPageObject::Image(img_obj) => {
+                                        let sig = img_obj
+                                            .get_raw_image_data()
+                                            .ok()
+                                            .map(|raw| fnv1a_sample_hash(&raw));
+                                        objects.push(VisualPageObject {
+                                            object_index,
+                                            kind: VisualObjectKind::Image,
+                                            x_pt,
+                                            y_pt,
+                                            width_pt: w_pt,
+                                            height_pt: h_pt,
+                                            text: None,
+                                            font_name: None,
+                                            font_size_pt: None,
+                                            visible: true,
+                                            has_embedded_font: false,
+                                            fill_rgba: None,
+                                            stroke_rgba: None,
+                                            stroke_width_pt: 0.0,
+                                            is_filled: false,
+                                            is_stroked: false,
+                                            rotation_deg,
+                                            image_signature: sig,
+                                        });
+                                    }
+                                    PdfPageObject::Path(path_obj) => {
+                                        let is_filled = !matches!(
+                                            path_obj.fill_mode().unwrap_or(PdfPathFillMode::None),
+                                            PdfPathFillMode::None
+                                        );
+                                        let is_stroked = path_obj.is_stroked().unwrap_or(false);
+                                        objects.push(VisualPageObject {
+                                            object_index,
+                                            kind: VisualObjectKind::Path,
+                                            x_pt,
+                                            y_pt,
+                                            width_pt: w_pt,
+                                            height_pt: h_pt,
+                                            text: None,
+                                            font_name: None,
+                                            font_size_pt: None,
+                                            visible: true,
+                                            has_embedded_font: false,
+                                            fill_rgba,
+                                            stroke_rgba,
+                                            stroke_width_pt,
+                                            is_filled,
+                                            is_stroked,
+                                            rotation_deg,
+                                            image_signature: None,
+                                        });
+                                    }
+                                    PdfPageObject::XObjectForm(_) => {
+                                        objects.push(VisualPageObject {
+                                            object_index,
+                                            kind: VisualObjectKind::Form,
+                                            x_pt,
+                                            y_pt,
+                                            width_pt: w_pt,
+                                            height_pt: h_pt,
+                                            text: None,
+                                            font_name: None,
+                                            font_size_pt: None,
+                                            visible: true,
+                                            has_embedded_font: false,
+                                            fill_rgba,
+                                            stroke_rgba,
+                                            stroke_width_pt,
+                                            is_filled: true,
+                                            is_stroked: false,
+                                            rotation_deg,
+                                            image_signature: None,
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            return Ok(PageVisualLayout {
+                                page_index,
+                                width_pt,
+                                height_pt,
+                                objects,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Core stream fallback when PDFium is absent.
+        let doc = Document::load_mem(pdf_bytes).map_err(pede_ef_core::CoreError::from)?;
+        let (width_pt, height_pt) = pede_ef_core::ops::page_id_at(&doc, page_index)
+            .ok()
+            .map(|pid| pede_ef_core::ops::page_media_box(&doc, pid))
+            .map(|[x0, y0, x1, y1]| ((x1 - x0).abs(), (y1 - y0).abs()))
+            .unwrap_or((595.0, 842.0));
+        let mut objects = Vec::new();
+        if let Ok(runs) = pede_ef_core::ops::text::list_page_text_runs(&doc, page_index) {
+            for r in runs {
+                objects.push(VisualPageObject {
+                    object_index: r.run_index,
+                    kind: VisualObjectKind::Text,
+                    x_pt: r.x_pt,
+                    y_pt: r.y_pt,
+                    width_pt: r.est_width_pt.max(16.0),
+                    height_pt: (r.font_size * 1.2).max(10.0),
+                    text: Some(r.text),
+                    font_name: Some(r.font_name),
+                    font_size_pt: Some(r.font_size as f32),
+                    visible: true,
+                    has_embedded_font: false,
+                    fill_rgba: Some([0, 0, 0, 255]),
+                    stroke_rgba: None,
+                    stroke_width_pt: 0.0,
+                    is_filled: true,
+                    is_stroked: false,
+                    rotation_deg: 0.0,
+                    image_signature: None,
+                });
+            }
+        }
+        if let Ok(imgs) = pede_ef_core::ops::images::list_page_images(&doc, page_index) {
+            for (idx, im) in imgs.into_iter().enumerate() {
+                let [ix, iy, iw, ih] = im.bbox_pt.unwrap_or([0.0, 0.0, 64.0, 64.0]);
+                objects.push(VisualPageObject {
+                    object_index: idx,
+                    kind: VisualObjectKind::Image,
+                    x_pt: ix,
+                    y_pt: iy,
+                    width_pt: iw.max(1.0),
+                    height_pt: ih.max(1.0),
+                    text: None,
+                    font_name: Some(im.xobject_name),
+                    font_size_pt: None,
+                    visible: true,
+                    has_embedded_font: false,
+                    fill_rgba: None,
+                    stroke_rgba: None,
+                    stroke_width_pt: 0.0,
+                    is_filled: false,
+                    is_stroked: false,
+                    rotation_deg: 0.0,
+                    image_signature: None,
+                });
+            }
+        }
+        Ok(PageVisualLayout {
+            page_index,
+            width_pt,
+            height_pt,
+            objects,
+        })
+    }
+
+    /// Edit a text object in its original PDF font. Any requested character that
+    /// does not exist in that font's embedded `cmap` or existing glyphs is
+    /// replaced with a blank `' '`, keeping the original font intact.
+    pub fn edit_text_object_in_original_font(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_index: usize,
+        new_text: &str,
+    ) -> Result<(Vec<u8>, TextEditOutcome), RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for font-preserving object edit".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let mut doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        let outcome = {
+            let mut page = doc
+                .pages_mut()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+
+            let (font_name, is_embedded, cmap_chars, page_font_chars) = {
+                let target_ro = page
+                    .objects()
+                    .get(object_index as PdfPageObjectIndex)
+                    .map_err(|e| RenderError::Render(format!("Object {object_index} not found: {e}")))?;
+                let t_ro = target_ro
+                    .as_text_object()
+                    .ok_or_else(|| RenderError::Render(format!("Object {object_index} is not text")))?;
+                let font = t_ro.font();
+                let fname = font.name();
+                let embedded = font.is_embedded().unwrap_or(false);
+                let cmap = if embedded {
+                    font.data()
+                        .ok()
+                        .and_then(|bytes| pede_ef_core::ops::fonts::parse_sfnt_cmap_codepoints(&bytes))
+                } else {
+                    None
+                };
+                let mut seen = BTreeSet::new();
+                for other in page.objects().iter() {
+                    if let Some(ot) = other.as_text_object() {
+                        if ot.font().name() == fname {
+                            seen.extend(ot.text().chars());
+                        }
+                    }
+                }
+                (fname, embedded, cmap, seen)
+            };
+
+            let mut allowed: BTreeSet<char> = BTreeSet::new();
+            allowed.insert(' ');
+            if let Some(cmap) = cmap_chars.as_ref().filter(|s| !s.is_empty()) {
+                allowed.extend(cmap.iter().copied());
+                allowed.extend(page_font_chars.iter().copied());
+            } else if is_embedded && !page_font_chars.is_empty() {
+                allowed.extend(page_font_chars.iter().copied());
+            } else {
+                // Non-embedded standard PDF fonts support printable ASCII + seen chars.
+                for b in b' '..=b'~' {
+                    allowed.insert(b as char);
+                }
+                allowed.extend(page_font_chars.iter().copied());
+            }
+
+            let (sanitized, missing_chars) =
+                pede_ef_core::ops::fonts::filter_text_to_existing_glyphs(new_text, &allowed);
+
+            {
+                let mut target_obj = page
+                    .objects_mut()
+                    .get(object_index as PdfPageObjectIndex)
+                    .map_err(|e| RenderError::Render(format!("Object {object_index} not found: {e}")))?;
+                let text_obj = target_obj
+                    .as_text_object_mut()
+                    .ok_or_else(|| RenderError::Render(format!("Object {object_index} is not text")))?;
+                text_obj
+                    .set_text(&sanitized)
+                    .map_err(|e| RenderError::Render(format!("Failed to update text: {e}")))?;
+            }
+
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+
+            TextEditOutcome {
+                applied_text: sanitized,
+                missing_chars,
+                used_original_font: true,
+                font_name,
+            }
+        };
+
+        let saved = doc
+            .save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))?;
+        Ok((saved, outcome))
+    }
+
+    /// Apply Figma-like geometry transforms (translate, scale, rotate, flip,
+    /// align, set bounds, delete) to a single page object by index.
+    pub fn transform_page_object(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_index: usize,
+        transform: ObjectTransform,
+    ) -> Result<Vec<u8>, RenderError> {
+        self.transform_page_objects(pdf_bytes, page_index, &[object_index], transform)
+    }
+
+    /// Apply Figma-like geometry transforms to one or more page objects as a group.
+    pub fn transform_page_objects(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_indices: &[usize],
+        transform: ObjectTransform,
+    ) -> Result<Vec<u8>, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for object transforms".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let mut doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        let unique: Vec<usize> = {
+            let set: BTreeSet<usize> = object_indices.iter().copied().collect();
+            set.into_iter().collect()
+        };
+        if unique.is_empty() {
+            return Err(RenderError::Render("No target objects provided".into()));
+        }
+
+        {
+            let mut page = doc
+                .pages_mut()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            let page_w = page.width().value as f64;
+            let page_h = page.height().value as f64;
+
+            if matches!(transform, ObjectTransform::Delete) {
+                for &idx in unique.iter().rev() {
+                    let obj = page
+                        .objects_mut()
+                        .get(idx as PdfPageObjectIndex)
+                        .map_err(|e| RenderError::Render(format!("Object {idx} not found: {e}")))?;
+                    page.objects_mut()
+                        .remove_object(obj)
+                        .map_err(|e| RenderError::Render(format!("Remove object failed: {e}")))?;
+                }
+            } else {
+                // Collect initial bounds & compute union bounding box across all selected objects
+                let mut rects = Vec::with_capacity(unique.len());
+                for &idx in &unique {
+                    let obj = page
+                        .objects()
+                        .get(idx as PdfPageObjectIndex)
+                        .map_err(|e| RenderError::Render(format!("Object {idx} not found: {e}")))?;
+                    let r = obj
+                        .bounds()
+                        .map(|q| q.to_rect())
+                        .map_err(|e| RenderError::Render(format!("Bounds error: {e}")))?;
+                    rects.push((
+                        idx,
+                        r.left().value as f64,
+                        r.bottom().value as f64,
+                        (r.width().value as f64).max(0.01),
+                        (r.height().value as f64).max(0.01),
+                    ));
+                }
+
+                let (mut ux, mut uy, mut ur, mut ut) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for &(_, bx, by, bw, bh) in &rects {
+                    ux = ux.min(bx);
+                    uy = uy.min(by);
+                    ur = ur.max(bx + bw);
+                    ut = ut.max(by + bh);
+                }
+                let uw = (ur - ux).max(0.01);
+                let uh = (ut - uy).max(0.01);
+                let ucx = ux + uw * 0.5;
+                let ucy = uy + uh * 0.5;
+
+                // Single object aligns to page frame; multi-selection aligns to selection union bounds.
+                let (ref_x, ref_y, ref_w, ref_h) = if rects.len() == 1 {
+                    (0.0, 0.0, page_w, page_h)
+                } else {
+                    (ux, uy, uw, uh)
+                };
+
+                for &(idx, bx, by, bw, bh) in &rects {
+                    let mut obj = page
+                        .objects_mut()
+                        .get(idx as PdfPageObjectIndex)
+                        .map_err(|e| RenderError::Render(format!("Object {idx} not found: {e}")))?;
+                    let ocx = bx + bw * 0.5;
+                    let ocy = by + bh * 0.5;
+
+                    match transform {
+                        ObjectTransform::Translate { dx_pt, dy_pt } => {
+                            obj.translate(PdfPoints::new(dx_pt as f32), PdfPoints::new(dy_pt as f32))
+                                .map_err(|e| RenderError::Render(format!("Translate failed: {e}")))?;
+                        }
+                        ObjectTransform::Align(edge) => {
+                            let (dx, dy) = match edge {
+                                AlignEdge::Left => (ref_x - bx, 0.0),
+                                AlignEdge::CenterH => (ref_x + (ref_w - bw) * 0.5 - bx, 0.0),
+                                AlignEdge::Right => (ref_x + ref_w - bw - bx, 0.0),
+                                AlignEdge::Top => (0.0, ref_y + ref_h - bh - by),
+                                AlignEdge::CenterV => (0.0, ref_y + (ref_h - bh) * 0.5 - by),
+                                AlignEdge::Bottom => (0.0, ref_y - by),
+                            };
+                            obj.translate(PdfPoints::new(dx as f32), PdfPoints::new(dy as f32))
+                                .map_err(|e| RenderError::Render(format!("Align translate failed: {e}")))?;
+                        }
+                        ObjectTransform::Scale { sx, sy } => {
+                            let sx = sx.max(0.05);
+                            let sy = sy.max(0.05);
+                            obj.scale(sx, sy)
+                                .map_err(|e| RenderError::Render(format!("Scale failed: {e}")))?;
+                            let target_cx = ucx + (ocx - ucx) * sx as f64;
+                            let target_cy = ucy + (ocy - ucy) * sy as f64;
+                            recenter_object(&mut obj, target_cx, target_cy);
+                        }
+                        ObjectTransform::RotateDeg(deg) => {
+                            obj.rotate_clockwise_degrees(deg)
+                                .map_err(|e| RenderError::Render(format!("Rotate failed: {e}")))?;
+                            let rad = -(deg as f64).to_radians();
+                            let dx = ocx - ucx;
+                            let dy = ocy - ucy;
+                            let target_cx = ucx + dx * rad.cos() - dy * rad.sin();
+                            let target_cy = ucy + dx * rad.sin() + dy * rad.cos();
+                            recenter_object(&mut obj, target_cx, target_cy);
+                        }
+                        ObjectTransform::FlipHorizontal => {
+                            obj.flip_horizontally()
+                                .map_err(|e| RenderError::Render(format!("Flip H failed: {e}")))?;
+                            recenter_object(&mut obj, 2.0 * ucx - ocx, ocy);
+                        }
+                        ObjectTransform::FlipVertical => {
+                            obj.flip_vertically()
+                                .map_err(|e| RenderError::Render(format!("Flip V failed: {e}")))?;
+                            recenter_object(&mut obj, ocx, 2.0 * ucy - ocy);
+                        }
+                        ObjectTransform::SetBounds {
+                            x_pt,
+                            y_pt,
+                            width_pt,
+                            height_pt,
+                        } => {
+                            let sx = (width_pt / uw).max(0.05) as f32;
+                            let sy = (height_pt / uh).max(0.05) as f32;
+                            if (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3 {
+                                obj.scale(sx, sy)
+                                    .map_err(|e| RenderError::Render(format!("SetBounds scale failed: {e}")))?;
+                            }
+                            if let Ok(after) = obj.bounds().map(|q| q.to_rect()) {
+                                let target_x = x_pt + (bx - ux) * sx as f64;
+                                let target_y = y_pt + (by - uy) * sy as f64;
+                                let dx = target_x - after.left().value as f64;
+                                let dy = target_y - after.bottom().value as f64;
+                                obj.translate(PdfPoints::new(dx as f32), PdfPoints::new(dy as f32))
+                                    .map_err(|e| RenderError::Render(format!("SetBounds translate failed: {e}")))?;
+                            }
+                        }
+                        ObjectTransform::Delete => unreachable!(),
+                    }
+                }
+            }
+
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
+
+    /// Update fill color, stroke color, stroke width, draw flags, or font size
+    /// across one or more selected objects (supporting vector paths and text).
+    pub fn set_objects_style(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_indices: &[usize],
+        style: &ObjectStyleUpdate,
+    ) -> Result<Vec<u8>, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for style editing".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let mut doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        let unique: BTreeSet<usize> = object_indices.iter().copied().collect();
+        if unique.is_empty() {
+            return Err(RenderError::Render("No target objects provided".into()));
+        }
+
+        {
+            let mut page = doc
+                .pages_mut()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+
+            for &idx in &unique {
+                let mut obj = page
+                    .objects_mut()
+                    .get(idx as PdfPageObjectIndex)
+                    .map_err(|e| RenderError::Render(format!("Object {idx} not found: {e}")))?;
+
+                if let Some([r, g, b, a]) = style.fill_rgba {
+                    let _ = obj.set_fill_color(PdfColor::new(r, g, b, a));
+                }
+                if let Some([r, g, b, a]) = style.stroke_rgba {
+                    let _ = obj.set_stroke_color(PdfColor::new(r, g, b, a));
+                }
+                if let Some(w) = style.stroke_width_pt {
+                    let _ = obj.set_stroke_width(PdfPoints::new(w.max(0.0)));
+                }
+
+                let fill_en = style.fill_enabled;
+                let stroke_en = style.stroke_enabled;
+                if let Some(path_obj) = obj.as_path_object_mut() {
+                    if fill_en.is_some() || stroke_en.is_some() {
+                        let cur_fill = !matches!(
+                            path_obj.fill_mode().unwrap_or(PdfPathFillMode::None),
+                            PdfPathFillMode::None
+                        );
+                        let cur_stroke = path_obj.is_stroked().unwrap_or(false);
+                        let next_fill = if fill_en.unwrap_or(cur_fill) {
+                            PdfPathFillMode::Winding
+                        } else {
+                            PdfPathFillMode::None
+                        };
+                        let next_stroke = stroke_en.unwrap_or(cur_stroke);
+                        let _ = path_obj.set_fill_and_stroke_mode(next_fill, next_stroke);
+                    }
+                }
+
+                if let Some(target_font_sz) = style.font_size_pt {
+                    if let Some(text_obj) = obj.as_text_object() {
+                        let cur_sz = text_obj.scaled_font_size().value;
+                        if cur_sz > 0.5 && (target_font_sz - cur_sz).abs() > 0.05 {
+                            if let Ok(before) = obj.bounds().map(|q| q.to_rect()) {
+                                let bx = before.left().value as f64;
+                                let by = before.bottom().value as f64;
+                                let factor = (target_font_sz / cur_sz).clamp(0.1, 10.0);
+                                let _ = obj.scale(factor, factor);
+                                if let Ok(after) = obj.bounds().map(|q| q.to_rect()) {
+                                    let dx = bx - after.left().value as f64;
+                                    let dy = by - after.bottom().value as f64;
+                                    let _ = obj.translate(
+                                        PdfPoints::new(dx as f32),
+                                        PdfPoints::new(dy as f32),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
+
+    /// Add a basic vector shape (rectangle, ellipse, line, arrow) with optional fill/stroke.
+    pub fn add_shape_object(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        spec: &ShapeSpec,
+    ) -> Result<Vec<u8>, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for adding shapes".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        let stroke_col = spec.stroke_rgba.map(|c| PdfColor::new(c[0], c[1], c[2], c[3]));
+        let stroke_w = stroke_col.map(|_| PdfPoints::new(spec.stroke_width_pt.max(0.5)));
+        let fill_col = spec.fill_rgba.map(|c| PdfColor::new(c[0], c[1], c[2], c[3]));
+
+        {
+            let mut page = doc
+                .pages()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            let x0 = spec.x_pt.min(spec.x_pt + spec.width_pt) as f32;
+            let y0 = spec.y_pt.min(spec.y_pt + spec.height_pt) as f32;
+            let x1 = spec.x_pt.max(spec.x_pt + spec.width_pt) as f32;
+            let y1 = spec.y_pt.max(spec.y_pt + spec.height_pt) as f32;
+            let rect = PdfRect::new_from_values(y0, x0, y1, x1);
+
+            match spec.kind {
+                ShapeKind::Rect => {
+                    page.objects_mut()
+                        .create_path_object_rect(rect, stroke_col, stroke_w, fill_col)
+                        .map_err(|e| RenderError::Render(format!("Create rect failed: {e}")))?;
+                }
+                ShapeKind::Ellipse => {
+                    page.objects_mut()
+                        .create_path_object_ellipse(rect, stroke_col, stroke_w, fill_col)
+                        .map_err(|e| RenderError::Render(format!("Create ellipse failed: {e}")))?;
+                }
+                ShapeKind::Line | ShapeKind::Arrow => {
+                    let sx = spec.x_pt as f32;
+                    let sy = spec.y_pt as f32;
+                    let ex = (spec.x_pt + spec.width_pt) as f32;
+                    let ey = (spec.y_pt + spec.height_pt) as f32;
+                    let col = stroke_col.or(fill_col).unwrap_or(PdfColor::BLACK);
+                    let sw = stroke_w.unwrap_or_else(|| PdfPoints::new(spec.stroke_width_pt.max(1.5)));
+                    let mut path = PdfPagePathObject::new(
+                        &doc,
+                        PdfPoints::new(sx),
+                        PdfPoints::new(sy),
+                        Some(col),
+                        Some(sw),
+                        None,
+                    )
+                    .map_err(|e| RenderError::Render(format!("Create line failed: {e}")))?;
+                    path.line_to(PdfPoints::new(ex), PdfPoints::new(ey))
+                        .map_err(|e| RenderError::Render(format!("Line segment failed: {e}")))?;
+
+                    if spec.kind == ShapeKind::Arrow {
+                        let dx = (ex - sx) as f64;
+                        let dy = (ey - sy) as f64;
+                        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                        let head = (len * 0.22).clamp(8.0, 22.0);
+                        let angle = dy.atan2(dx);
+                        for delta_ang in [std::f64::consts::PI * 0.82, -std::f64::consts::PI * 0.82] {
+                            let ax = ex as f64 + head * (angle + delta_ang).cos();
+                            let ay = ey as f64 + head * (angle + delta_ang).sin();
+                            let _ = path.move_to(PdfPoints::new(ex), PdfPoints::new(ey));
+                            let _ = path.line_to(PdfPoints::new(ax as f32), PdfPoints::new(ay as f32));
+                        }
+                    }
+
+                    page.objects_mut()
+                        .add_path_object(path)
+                        .map_err(|e| RenderError::Render(format!("Add shape failed: {e}")))?;
+                }
+            }
+
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
+
+    /// Copy / paste / duplicate objects from any source PDF page (same page, another page,
+    /// or another document) onto `target_page` of `target_pdf`, returning updated PDF bytes
+    /// and newly inserted object indices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paste_objects_from_pdf(
+        &self,
+        target_pdf: &[u8],
+        target_page: usize,
+        source_pdf: &[u8],
+        source_page: usize,
+        source_indices: &[usize],
+        dest_x_pt: Option<f64>,
+        dest_y_pt: Option<f64>,
+    ) -> Result<(Vec<u8>, Vec<usize>), RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for copy/paste".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+
+        let src_doc = pdfium
+            .load_pdf_from_byte_slice(source_pdf, None)
+            .map_err(|e| RenderError::Render(format!("Source PDF load error: {e}")))?;
+        let src_pg = src_doc
+            .pages()
+            .get(source_page as PdfPageIndex)
+            .map_err(|e| RenderError::Render(format!("Source page error: {e}")))?;
+
+        enum CapturedObject {
+            Text {
+                x: f64,
+                y: f64,
+                text: String,
+                font_name: String,
+                font_size: f32,
+                fill: Option<[u8; 4]>,
+                stroke: Option<[u8; 4]>,
+            },
+            Path {
+                segs: Vec<(PdfPathSegmentType, f32, f32, bool)>,
+                fill: Option<[u8; 4]>,
+                stroke: Option<[u8; 4]>,
+                stroke_width: f32,
+                fill_mode: PdfPathFillMode,
+                is_stroked: bool,
+            },
+            Image {
+                x: f64,
+                y: f64,
+                w: f64,
+                h: f64,
+                img: image::DynamicImage,
+            },
+        }
+
+        let unique: BTreeSet<usize> = source_indices.iter().copied().collect();
+        let mut captured: Vec<CapturedObject> = Vec::new();
+        let mut ux = f64::MAX;
+        let mut uy = f64::MAX;
+
+        for &idx in &unique {
+            let Ok(obj) = src_pg.objects().get(idx as PdfPageObjectIndex) else {
+                continue;
+            };
+            let Ok(rect) = obj.bounds().map(|q| q.to_rect()) else {
+                continue;
+            };
+            let bx = rect.left().value as f64;
+            let by = rect.bottom().value as f64;
+            let bw = (rect.width().value as f64).max(1.0);
+            let bh = (rect.height().value as f64).max(1.0);
+            ux = ux.min(bx);
+            uy = uy.min(by);
+
+            let fill = obj
+                .fill_color()
+                .ok()
+                .map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+            let stroke = obj
+                .stroke_color()
+                .ok()
+                .map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+
+            match &obj {
+                PdfPageObject::Text(t) => {
+                    captured.push(CapturedObject::Text {
+                        x: bx,
+                        y: by,
+                        text: t.text(),
+                        font_name: t.font().name(),
+                        font_size: t.scaled_font_size().value.max(4.0),
+                        fill,
+                        stroke,
+                    });
+                }
+                PdfPageObject::Path(p) => {
+                    let mat = obj.matrix().unwrap_or(PdfMatrix::IDENTITY);
+                    let mut segs = Vec::new();
+                    for seg in p.segments().transform(mat).iter() {
+                        segs.push((
+                            seg.segment_type(),
+                            seg.x().value,
+                            seg.y().value,
+                            seg.is_close(),
+                        ));
+                    }
+                    if !segs.is_empty() {
+                        captured.push(CapturedObject::Path {
+                            segs,
+                            fill,
+                            stroke,
+                            stroke_width: obj.stroke_width().map(|w| w.value).unwrap_or(1.0),
+                            fill_mode: p.fill_mode().unwrap_or(PdfPathFillMode::None),
+                            is_stroked: p.is_stroked().unwrap_or(true),
+                        });
+                    }
+                }
+                PdfPageObject::Image(im) => {
+                    if let Ok(dyn_img) = im.get_processed_image(&src_doc) {
+                        captured.push(CapturedObject::Image {
+                            x: bx,
+                            y: by,
+                            w: bw,
+                            h: bh,
+                            img: dyn_img,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if captured.is_empty() {
+            return Err(RenderError::Render("No copyable objects found in selection".into()));
+        }
+
+        let dx = match dest_x_pt {
+            Some(tx) => tx - ux,
+            None => 16.0,
+        };
+        let dy = match dest_y_pt {
+            Some(ty) => ty - uy,
+            None => -16.0,
+        };
+
+        let mut dst_doc = pdfium
+            .load_pdf_from_byte_slice(target_pdf, None)
+            .map_err(|e| RenderError::Render(format!("Target PDF load error: {e}")))?;
+
+        let helv = dst_doc.fonts_mut().helvetica();
+        let helv_b = dst_doc.fonts_mut().helvetica_bold();
+        let helv_o = dst_doc.fonts_mut().helvetica_oblique();
+        let times = dst_doc.fonts_mut().times_roman();
+        let times_b = dst_doc.fonts_mut().times_bold();
+        let courier = dst_doc.fonts_mut().courier();
+
+        let pick_builtin = |name: &str| {
+            let l = name.to_ascii_lowercase();
+            if l.contains("courier") || l.contains("mono") {
+                courier
+            } else if l.contains("times") || l.contains("serif") {
+                if l.contains("bold") { times_b } else { times }
+            } else if l.contains("bold") {
+                helv_b
+            } else if l.contains("oblique") || l.contains("italic") {
+                helv_o
+            } else {
+                helv
+            }
+        };
+
+        let new_indices = {
+            let mut page = dst_doc
+                .pages()
+                .get(target_page as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Target page error: {e}")))?;
+            let start_count = page.objects().len();
+
+            for item in captured {
+                match item {
+                    CapturedObject::Text {
+                        x,
+                        y,
+                        text,
+                        font_name,
+                        font_size,
+                        fill,
+                        stroke,
+                    } => {
+                        let tok = pick_builtin(&font_name);
+                        if let Ok(mut obj) = page.objects_mut().create_text_object(
+                            PdfPoints::new((x + dx) as f32),
+                            PdfPoints::new((y + dy) as f32),
+                            text,
+                            tok,
+                            PdfPoints::new(font_size),
+                        ) {
+                            if let Some([r, g, b, a]) = fill {
+                                let _ = obj.set_fill_color(PdfColor::new(r, g, b, a));
+                            }
+                            if let Some([r, g, b, a]) = stroke {
+                                let _ = obj.set_stroke_color(PdfColor::new(r, g, b, a));
+                            }
+                        }
+                    }
+                    CapturedObject::Path {
+                        segs,
+                        fill,
+                        stroke,
+                        stroke_width,
+                        fill_mode,
+                        is_stroked,
+                    } => {
+                        let (_, sx0, sy0, _) = segs[0];
+                        let sc = stroke.map(|c| PdfColor::new(c[0], c[1], c[2], c[3]));
+                        let sw = if is_stroked {
+                            Some(PdfPoints::new(stroke_width.max(0.5)))
+                        } else {
+                            None
+                        };
+                        let fc = if !matches!(fill_mode, PdfPathFillMode::None) {
+                            fill.map(|c| PdfColor::new(c[0], c[1], c[2], c[3]))
+                        } else {
+                            None
+                        };
+                        if let Ok(mut path) = PdfPagePathObject::new(
+                            &dst_doc,
+                            PdfPoints::new(sx0 + dx as f32),
+                            PdfPoints::new(sy0 + dy as f32),
+                            sc,
+                            sw,
+                            fc,
+                        ) {
+                            let mut i = 1;
+                            while i < segs.len() {
+                                let (st, px, py, closed) = segs[i];
+                                match st {
+                                    PdfPathSegmentType::MoveTo => {
+                                        let _ = path.move_to(
+                                            PdfPoints::new(px + dx as f32),
+                                            PdfPoints::new(py + dy as f32),
+                                        );
+                                    }
+                                    PdfPathSegmentType::LineTo => {
+                                        let _ = path.line_to(
+                                            PdfPoints::new(px + dx as f32),
+                                            PdfPoints::new(py + dy as f32),
+                                        );
+                                    }
+                                    PdfPathSegmentType::BezierTo if i + 2 < segs.len() => {
+                                        let (_, c2x, c2y, _) = segs[i + 1];
+                                        let (_, ex, ey, bez_closed) = segs[i + 2];
+                                        let _ = path.bezier_to(
+                                            PdfPoints::new(ex + dx as f32),
+                                            PdfPoints::new(ey + dy as f32),
+                                            PdfPoints::new(px + dx as f32),
+                                            PdfPoints::new(py + dy as f32),
+                                            PdfPoints::new(c2x + dx as f32),
+                                            PdfPoints::new(c2y + dy as f32),
+                                        );
+                                        if bez_closed {
+                                            let _ = path.close_path();
+                                        }
+                                        i += 3;
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                                if closed {
+                                    let _ = path.close_path();
+                                }
+                                i += 1;
+                            }
+                            let _ = path.set_fill_and_stroke_mode(fill_mode, is_stroked);
+                            let _ = page.objects_mut().add_path_object(path);
+                        }
+                    }
+                    CapturedObject::Image { x, y, w, h, img } => {
+                        let _ = page.objects_mut().create_image_object(
+                            PdfPoints::new((x + dx) as f32),
+                            PdfPoints::new((y + dy) as f32),
+                            &img,
+                            Some(PdfPoints::new(w as f32)),
+                            Some(PdfPoints::new(h as f32)),
+                        );
+                    }
+                }
+            }
+
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+            let end_count = page.objects().len();
+            (start_count..end_count).collect::<Vec<usize>>()
+        };
+
+        let bytes = dst_doc
+            .save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("Target save failed: {e}")))?;
+        Ok((bytes, new_indices))
+    }
+
+    /// Render a page at arbitrary print DPI with optional ITU-R BT.601 grayscale conversion.
+    pub fn render_page_at_dpi(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        dpi: u32,
+        grayscale: bool,
+    ) -> Result<CachedFrame, RenderError> {
+        let zoom = (dpi.clamp(72, 1200) as f32) / 96.0;
+        let mut frame = self.render_page_bytes(pdf_bytes, page_index, zoom)?;
+        if grayscale {
+            for px in frame.rgba.chunks_exact_mut(4) {
+                let lum = ((px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000)
+                    as u8;
+                px[0] = lum;
+                px[1] = lum;
+                px[2] = lum;
+            }
+        }
+        Ok(frame)
+    }
+}
+
+fn fnv1a_sample_hash(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let len_bytes = (data.len() as u64).to_le_bytes();
+    for b in len_bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let head = &data[..data.len().min(512)];
+    for &b in head {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if data.len() > 512 {
+        let tail = &data[data.len().saturating_sub(512)..];
+        for &b in tail {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+impl Default for HybridRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn recenter_object(obj: &mut PdfPageObject<'_>, target_cx: f64, target_cy: f64) {
+    if let Ok(after) = obj.bounds().map(|q| q.to_rect()) {
+        let acx = after.left().value as f64 + after.width().value as f64 * 0.5;
+        let acy = after.bottom().value as f64 + after.height().value as f64 * 0.5;
+        let _ = obj.translate(
+            PdfPoints::new((target_cx - acx) as f32),
+            PdfPoints::new((target_cy - acy) as f32),
+        );
+    }
+}
+
+fn candidate_pdfium_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(env_path) = std::env::var("PEDE_EF_PDFIUM_PATH") {
+        paths.push(PathBuf::from(env_path));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("pdfium.dll"));
+            paths.push(dir.join("vendor").join("pdfium").join("pdfium.dll"));
+            // Handle running tests inside target/debug/deps/
+            if let Some(p2) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                paths.push(p2.join("vendor").join("pdfium").join("pdfium.dll"));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        paths.push(cwd.join("pdfium.dll"));
+        paths.push(cwd.join("vendor").join("pdfium").join("pdfium.dll"));
+        if let Some(p1) = cwd.parent() {
+            paths.push(p1.join("vendor").join("pdfium").join("pdfium.dll"));
+            if let Some(p2) = p1.parent() {
+                paths.push(p2.join("vendor").join("pdfium").join("pdfium.dll"));
+            }
+        }
+    }
+    paths
+}

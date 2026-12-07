@@ -1,0 +1,25 @@
+[package]
+name = "pede-ef-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "pede-ef"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pede-ef-core = { path = "../pede-ef-core" }
+pede-ef-mcp = { path = "../pede-ef-mcp" }
+pede-ef-plugin-api = { path = "../pede-ef-plugin-api" }
+pede-ef-render = { path = "../pede-ef-render" }
+pede-ef-ui = { path = "../pede-ef-ui" }
+tokio.workspace = true

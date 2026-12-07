@@ -1,0 +1,28 @@
+pub mod clipboard_history;
+pub mod console_settings;
+pub mod fonts_links_sign_meta;
+pub mod inspector_objects;
+pub mod pages;
+pub mod toolbar;
+
+use crate::state::AppState;
+use eframe::egui;
+use pede_ef_plugin_api::PanelId;
+
+pub fn render_panel_contents(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, is_popout: bool) {
+    match panel {
+        PanelId::Toolbar => toolbar::show_toolbar(ui, state, is_popout),
+        PanelId::Pages => pages::show_pages_panel(ui, state),
+        PanelId::Canvas => crate::canvas::show_canvas(ui, state),
+        PanelId::Inspector => inspector_objects::show_inspector(ui, state),
+        PanelId::Objects => inspector_objects::show_objects_panel(ui, state),
+        PanelId::Metadata => fonts_links_sign_meta::show_metadata_panel(ui, state),
+        PanelId::Fonts => fonts_links_sign_meta::show_fonts_panel(ui, state),
+        PanelId::Links => fonts_links_sign_meta::show_links_panel(ui, state),
+        PanelId::Sign => fonts_links_sign_meta::show_sign_panel(ui, state),
+        PanelId::Clipboard => clipboard_history::show_clipboard_panel(ui, state),
+        PanelId::History => clipboard_history::show_history_panel(ui, state),
+        PanelId::Console => console_settings::show_console_panel(ui, state),
+        PanelId::Settings => console_settings::show_settings_panel(ui, state),
+    }
+}
