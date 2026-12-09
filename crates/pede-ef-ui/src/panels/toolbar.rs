@@ -255,6 +255,62 @@ fn render_tool_buttons(ui: &mut egui::Ui, state: &mut AppState, vertical: bool, 
         state.print_state.refresh_printers();
         state.show_print_modal = true;
     }
+    if ui
+        .add_enabled_ui(state.handle.is_some(), |ui| {
+            icon_button(
+                ui,
+                IconKind::Watermark,
+                24.0,
+                state.show_watermark_modal,
+                accent,
+                "Add Customizable Text/Image Watermark",
+            )
+        })
+        .inner
+        .clicked()
+    {
+        state.show_watermark_modal = true;
+    }
+    if ui
+        .add_enabled_ui(state.handle.is_some() && !state.ocr_in_progress, |ui| {
+            icon_button(
+                ui,
+                IconKind::Ocr,
+                24.0,
+                state.ocr_in_progress,
+                accent,
+                "OCR Scan & Arrange Text on Current Page",
+            )
+        })
+        .inner
+        .clicked()
+    {
+        state.start_ocr_scan(vec![state.active_page], None);
+    }
+    if icon_button(
+        ui,
+        IconKind::Layers,
+        24.0,
+        state.layout.is_visible(PanelId::Layers),
+        accent,
+        "Show Layers & Object Z-Order panel",
+    )
+    .clicked()
+    {
+        state.focus_panel(PanelId::Layers);
+    }
+    if icon_button(
+        ui,
+        IconKind::Mcp,
+        24.0,
+        state.layout.is_visible(PanelId::Mcp),
+        accent,
+        "Show MCP Server Setup & Guide",
+    )
+    .clicked()
+    {
+        state.focus_panel(PanelId::Mcp);
+    }
 
     if !vertical && !is_popout {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

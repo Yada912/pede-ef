@@ -46,6 +46,10 @@ pub enum IconKind {
     Lock,
     Unlock,
     Palette,
+    Layers,
+    Ocr,
+    Watermark,
+    Mcp,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -424,6 +428,34 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             painter.circle_filled(p(0.36, 0.38), w * 0.08, color);
             painter.circle_filled(p(0.58, 0.34), w * 0.08, color);
             painter.circle_filled(p(0.62, 0.60), w * 0.08, color);
+        }
+        IconKind::Layers => {
+            painter.line(
+                vec![p(0.50, 0.14), p(0.88, 0.32), p(0.50, 0.50), p(0.12, 0.32), p(0.50, 0.14)],
+                st,
+            );
+            painter.line(vec![p(0.12, 0.52), p(0.50, 0.70), p(0.88, 0.52)], st);
+            painter.line(vec![p(0.12, 0.72), p(0.50, 0.90), p(0.88, 0.72)], st);
+        }
+        IconKind::Ocr => {
+            painter.line(vec![p(0.16, 0.32), p(0.16, 0.16), p(0.32, 0.16)], st);
+            painter.line(vec![p(0.68, 0.16), p(0.84, 0.16), p(0.84, 0.32)], st);
+            painter.line(vec![p(0.16, 0.68), p(0.16, 0.84), p(0.32, 0.84)], st);
+            painter.line(vec![p(0.68, 0.84), p(0.84, 0.84), p(0.84, 0.68)], st);
+            painter.line_segment([p(0.30, 0.38), p(0.70, 0.38)], st);
+            painter.line_segment([p(0.50, 0.38), p(0.50, 0.68)], st);
+        }
+        IconKind::Watermark => {
+            painter.rect_stroke(Rect::from_min_max(p(0.16, 0.14), p(0.84, 0.86)), 1.0, st, egui::StrokeKind::Inside);
+            painter.line_segment([p(0.24, 0.72), p(0.76, 0.28)], st);
+            painter.line_segment([p(0.38, 0.74), p(0.76, 0.42)], st);
+        }
+        IconKind::Mcp => {
+            painter.circle_stroke(p(0.24, 0.50), w * 0.12, st);
+            painter.circle_stroke(p(0.74, 0.28), w * 0.12, st);
+            painter.circle_stroke(p(0.74, 0.72), w * 0.12, st);
+            painter.line_segment([p(0.35, 0.44), p(0.63, 0.32)], st);
+            painter.line_segment([p(0.35, 0.56), p(0.63, 0.68)], st);
         }
     }
 }

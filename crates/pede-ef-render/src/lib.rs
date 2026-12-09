@@ -1,8 +1,13 @@
 pub mod cache;
 pub mod fallback;
+pub mod ocr;
 pub mod worker;
 
 pub use cache::{CacheStats, CachedFrame, RenderCache, TileCacheKey};
+pub use ocr::{
+    arrange_and_style_ocr_blocks, available_ocr_languages, infer_ocr_font_name, OcrOptions,
+    OcrPageReport, OcrTextBlock, OcrWordBox, RawOcrLine,
+};
 pub use worker::{RenderJob, RenderOutput, RenderWorker};
 
 use lopdf::Document;
@@ -19,6 +24,161 @@ pub enum VisualObjectKind {
     Image,
     Path,
     Form,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayerOrderOp {
+    BringToFront,
+    SendToBack,
+    BringForward,
+    SendBackward,
+    MoveToIndex(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageImageFormat {
+    Png,
+    Jpeg,
+    WebP,
+    Bmp,
+    Tiff,
+    Ico,
+    Tga,
+}
+
+impl PageImageFormat {
+    pub fn all() -> &'static [PageImageFormat] {
+        &[
+            PageImageFormat::Png,
+            PageImageFormat::Jpeg,
+            PageImageFormat::WebP,
+            PageImageFormat::Bmp,
+            PageImageFormat::Tiff,
+            PageImageFormat::Ico,
+            PageImageFormat::Tga,
+        ]
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            PageImageFormat::Png => "png",
+            PageImageFormat::Jpeg => "jpg",
+            PageImageFormat::WebP => "webp",
+            PageImageFormat::Bmp => "bmp",
+            PageImageFormat::Tiff => "tiff",
+            PageImageFormat::Ico => "ico",
+            PageImageFormat::Tga => "tga",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PageImageFormat::Png => "PNG (.png)",
+            PageImageFormat::Jpeg => "JPEG (.jpg)",
+            PageImageFormat::WebP => "WebP (.webp)",
+            PageImageFormat::Bmp => "BMP (.bmp)",
+            PageImageFormat::Tiff => "TIFF (.tiff)",
+            PageImageFormat::Ico => "ICO (.ico)",
+            PageImageFormat::Tga => "TGA (.tga)",
+        }
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "webp" => Some(Self::WebP),
+            "bmp" => Some(Self::Bmp),
+            "tif" | "tiff" => Some(Self::Tiff),
+            "ico" => Some(Self::Ico),
+            "tga" => Some(Self::Tga),
+            _ => None,
+        }
+    }
+}
+
+pub fn pick_builtin_pdfium_font(doc: &mut PdfDocument<'_>, name: &str) -> PdfFontToken {
+    let l = name.to_ascii_lowercase();
+    let fm = doc.fonts_mut();
+    if l.contains("courier") || l.contains("mono") || l.contains("consolas") {
+        if l.contains("bold") {
+            fm.courier_bold()
+        } else {
+            fm.courier()
+        }
+    } else if l.contains("times") || l.contains("serif") || l.contains("georgia") {
+        if l.contains("bold") {
+            fm.times_bold()
+        } else {
+            fm.times_roman()
+        }
+    } else if l.contains("bold") {
+        fm.helvetica_bold()
+    } else if l.contains("oblique") || l.contains("italic") {
+        fm.helvetica_oblique()
+    } else {
+        fm.helvetica()
+    }
+}
+
+pub fn compute_layer_permutation(
+    count: usize,
+    selected_indices: &[usize],
+    op: LayerOrderOp,
+) -> (Vec<usize>, Vec<usize>) {
+    if count == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut order: Vec<usize> = (0..count).collect();
+    let sel_set: BTreeSet<usize> = selected_indices.iter().copied().filter(|&i| i < count).collect();
+    if sel_set.is_empty() {
+        return (order, Vec::new());
+    }
+    let is_sel = |v: usize| sel_set.contains(&v);
+
+    match op {
+        LayerOrderOp::BringToFront => {
+            let mut rest: Vec<usize> = order.iter().copied().filter(|&v| !is_sel(v)).collect();
+            let sel_vals: Vec<usize> = order.iter().copied().filter(|&v| is_sel(v)).collect();
+            rest.extend(sel_vals);
+            order = rest;
+        }
+        LayerOrderOp::SendToBack => {
+            let mut next: Vec<usize> = order.iter().copied().filter(|&v| is_sel(v)).collect();
+            next.extend(order.iter().copied().filter(|&v| !is_sel(v)));
+            order = next;
+        }
+        LayerOrderOp::BringForward => {
+            for pos in (0..count.saturating_sub(1)).rev() {
+                if is_sel(order[pos]) && !is_sel(order[pos + 1]) {
+                    order.swap(pos, pos + 1);
+                }
+            }
+        }
+        LayerOrderOp::SendBackward => {
+            for pos in 1..count {
+                if is_sel(order[pos]) && !is_sel(order[pos - 1]) {
+                    order.swap(pos, pos - 1);
+                }
+            }
+        }
+        LayerOrderOp::MoveToIndex(target) => {
+            let sel_vals: Vec<usize> = order.iter().copied().filter(|&v| is_sel(v)).collect();
+            let mut rest: Vec<usize> = order.iter().copied().filter(|&v| !is_sel(v)).collect();
+            let insert_at = target.min(rest.len());
+            for (offset, v) in sel_vals.into_iter().enumerate() {
+                rest.insert((insert_at + offset).min(rest.len()), v);
+            }
+            order = rest;
+        }
+    }
+
+    let new_selected: Vec<usize> = order
+        .iter()
+        .enumerate()
+        .filter_map(|(new_idx, orig)| is_sel(*orig).then_some(new_idx))
+        .collect();
+    (order, new_selected)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1136,28 +1296,6 @@ impl HybridRenderer {
             .load_pdf_from_byte_slice(target_pdf, None)
             .map_err(|e| RenderError::Render(format!("Target PDF load error: {e}")))?;
 
-        let helv = dst_doc.fonts_mut().helvetica();
-        let helv_b = dst_doc.fonts_mut().helvetica_bold();
-        let helv_o = dst_doc.fonts_mut().helvetica_oblique();
-        let times = dst_doc.fonts_mut().times_roman();
-        let times_b = dst_doc.fonts_mut().times_bold();
-        let courier = dst_doc.fonts_mut().courier();
-
-        let pick_builtin = |name: &str| {
-            let l = name.to_ascii_lowercase();
-            if l.contains("courier") || l.contains("mono") {
-                courier
-            } else if l.contains("times") || l.contains("serif") {
-                if l.contains("bold") { times_b } else { times }
-            } else if l.contains("bold") {
-                helv_b
-            } else if l.contains("oblique") || l.contains("italic") {
-                helv_o
-            } else {
-                helv
-            }
-        };
-
         let new_indices = {
             let mut page = dst_doc
                 .pages()
@@ -1176,7 +1314,7 @@ impl HybridRenderer {
                         fill,
                         stroke,
                     } => {
-                        let tok = pick_builtin(&font_name);
+                        let tok = pick_builtin_pdfium_font(&mut dst_doc, &font_name);
                         if let Ok(mut obj) = page.objects_mut().create_text_object(
                             PdfPoints::new((x + dx) as f32),
                             PdfPoints::new((y + dy) as f32),
@@ -1308,6 +1446,133 @@ impl HybridRenderer {
             }
         }
         Ok(frame)
+    }
+
+    /// Reorder page objects by Z-order permutation (`0` = bottom/back, `len-1` = top/front).
+    pub fn reorder_page_objects(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        new_order: &[usize],
+    ) -> Result<Vec<u8>, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for layer reordering".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let mut doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        {
+            let mut page = doc
+                .pages_mut()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            let count = page.objects().len();
+            if new_order.len() != count {
+                return Err(RenderError::Render(format!(
+                    "Layer order length {} does not match page object count {count}",
+                    new_order.len()
+                )));
+            }
+            let mut extracted: Vec<Option<PdfPageObject<'_>>> = Vec::with_capacity(count);
+            for _ in 0..count {
+                let obj = page
+                    .objects_mut()
+                    .remove_object_at_index(0)
+                    .map_err(|e| RenderError::Render(format!("Layer detach failed: {e}")))?;
+                extracted.push(Some(obj));
+            }
+            for &orig_idx in new_order {
+                let obj = extracted
+                    .get_mut(orig_idx)
+                    .and_then(|slot| slot.take())
+                    .ok_or_else(|| RenderError::Render(format!("Duplicate/invalid layer index {orig_idx}")))?;
+                page.objects_mut()
+                    .add_object(obj)
+                    .map_err(|e| RenderError::Render(format!("Layer attach failed: {e}")))?;
+            }
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
+
+    pub fn apply_layer_order(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        selected_indices: &[usize],
+        op: LayerOrderOp,
+    ) -> Result<(Vec<u8>, Vec<usize>), RenderError> {
+        let count = {
+            let mutex = PDFIUM_INSTANCE
+                .get()
+                .filter(|_| self.pdfium_available)
+                .ok_or_else(|| RenderError::Render("PDFium runtime required for layer reordering".into()))?;
+            let pdfium = mutex
+                .lock()
+                .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+            let doc = pdfium
+                .load_pdf_from_byte_slice(pdf_bytes, None)
+                .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+            let page = doc
+                .pages()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            page.objects().len()
+        };
+        let (perm, updated_sel) = compute_layer_permutation(count, selected_indices, op);
+        let bytes = self.reorder_page_objects(pdf_bytes, page_index, &perm)?;
+        Ok((bytes, updated_sel))
+    }
+
+    /// Export a rendered PDF page into PNG, JPEG, WebP, BMP, TIFF, ICO, or TGA bytes.
+    pub fn export_page_as_image_bytes(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        dpi: u32,
+        format: PageImageFormat,
+    ) -> Result<Vec<u8>, RenderError> {
+        let frame = self.render_page_at_dpi(pdf_bytes, page_index, dpi, false)?;
+        let rgba_img = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+            .ok_or_else(|| RenderError::Render("Invalid RGBA buffer from page render".into()))?;
+        let dyn_img = image::DynamicImage::ImageRgba8(rgba_img);
+        let mut out = std::io::Cursor::new(Vec::new());
+        match format {
+            PageImageFormat::Png => dyn_img.write_to(&mut out, image::ImageFormat::Png),
+            PageImageFormat::Jpeg => image::DynamicImage::ImageRgb8(dyn_img.into_rgb8())
+                .write_to(&mut out, image::ImageFormat::Jpeg),
+            PageImageFormat::WebP => dyn_img.write_to(&mut out, image::ImageFormat::WebP),
+            PageImageFormat::Bmp => dyn_img.write_to(&mut out, image::ImageFormat::Bmp),
+            PageImageFormat::Tiff => dyn_img.write_to(&mut out, image::ImageFormat::Tiff),
+            PageImageFormat::Ico => dyn_img
+                .thumbnail(256, 256)
+                .write_to(&mut out, image::ImageFormat::Ico),
+            PageImageFormat::Tga => dyn_img.write_to(&mut out, image::ImageFormat::Tga),
+        }
+        .map_err(|e| RenderError::Render(format!("Image encode error ({:?}): {e}", format)))?;
+        Ok(out.into_inner())
+    }
+
+    pub fn export_page_as_image_file(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        dpi: u32,
+        format: PageImageFormat,
+        out_path: &std::path::Path,
+    ) -> Result<usize, RenderError> {
+        let bytes = self.export_page_as_image_bytes(pdf_bytes, page_index, dpi, format)?;
+        let len = bytes.len();
+        pede_ef_core::atomic_write(out_path, &bytes)?;
+        Ok(len)
     }
 }
 

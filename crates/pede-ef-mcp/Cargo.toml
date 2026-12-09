@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 pede-ef-core = { path = "../pede-ef-core" }
+pede-ef-render = { path = "../pede-ef-render" }
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true

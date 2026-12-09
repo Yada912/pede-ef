@@ -3479,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "pede-ef-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "pede-ef-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3509,12 +3509,13 @@ dependencies = [
 
 [[package]]
 name = "pede-ef-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "lopdf",
  "pede-ef-core",
+ "pede-ef-render",
  "rmcp",
  "schemars",
  "serde",
@@ -3524,7 +3525,7 @@ dependencies = [
 
 [[package]]
 name = "pede-ef-plugin-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3533,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "pede-ef-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "lopdf",
@@ -3541,12 +3542,13 @@ dependencies = [
  "pdfium-render",
  "pede-ef-core",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "pede-ef-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",

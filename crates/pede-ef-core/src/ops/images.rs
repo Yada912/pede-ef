@@ -142,14 +142,9 @@ pub fn extract_image_rgba(doc: &Document, object_id: ObjectId) -> Result<(u32, u
     Ok((w, h, img.to_rgba8().into_raw()))
 }
 
-pub fn add_image_to_page(
-    doc: &mut Document,
-    page_idx: usize,
-    image_bytes: &[u8],
-    placement: ImagePlacement,
-) -> Result<String> {
-    let page_id = page_id_at(doc, page_idx)?;
+pub fn embed_image_xobject(doc: &mut Document, image_bytes: &[u8]) -> Result<(ObjectId, u32, u32)> {
     let img = image::load_from_memory(image_bytes)?;
+    let (w_px, h_px) = img.dimensions();
     let has_alpha = matches!(
         img.color(),
         ColorType::Rgba8 | ColorType::La8 | ColorType::Rgba16 | ColorType::La16
@@ -162,8 +157,8 @@ pub fn add_image_to_page(
         let mut smask_dict = Dictionary::new();
         smask_dict.set("Type", Object::Name(b"XObject".to_vec()));
         smask_dict.set("Subtype", Object::Name(b"Image".to_vec()));
-        smask_dict.set("Width", Object::Integer(img.width() as i64));
-        smask_dict.set("Height", Object::Integer(img.height() as i64));
+        smask_dict.set("Width", Object::Integer(w_px as i64));
+        smask_dict.set("Height", Object::Integer(h_px as i64));
         smask_dict.set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
         smask_dict.set("BitsPerComponent", Object::Integer(8));
         let mut smask_stream = lopdf::Stream::new(smask_dict, alpha_pixels);
@@ -173,6 +168,17 @@ pub fn add_image_to_page(
     }
 
     let xobj_id = doc.add_object(Object::Stream(image_stream));
+    Ok((xobj_id, w_px, h_px))
+}
+
+pub fn add_image_to_page(
+    doc: &mut Document,
+    page_idx: usize,
+    image_bytes: &[u8],
+    placement: ImagePlacement,
+) -> Result<String> {
+    let page_id = page_id_at(doc, page_idx)?;
+    let (xobj_id, _, _) = embed_image_xobject(doc, image_bytes)?;
     let xobj_dict_id = ensure_resource_subdict(doc, page_id, b"XObject")?;
     let name = {
         let dict = doc.get_dictionary(xobj_dict_id)?;

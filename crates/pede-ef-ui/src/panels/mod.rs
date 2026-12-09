@@ -2,6 +2,8 @@ pub mod clipboard_history;
 pub mod console_settings;
 pub mod fonts_links_sign_meta;
 pub mod inspector_objects;
+pub mod layers;
+pub mod mcp_guide;
 pub mod pages;
 pub mod toolbar;
 
@@ -16,6 +18,7 @@ pub fn render_panel_contents(ui: &mut egui::Ui, state: &mut AppState, panel: Pan
         PanelId::Canvas => crate::canvas::show_canvas(ui, state),
         PanelId::Inspector => inspector_objects::show_inspector(ui, state),
         PanelId::Objects => inspector_objects::show_objects_panel(ui, state),
+        PanelId::Layers => layers::show_layers_panel(ui, state),
         PanelId::Metadata => fonts_links_sign_meta::show_metadata_panel(ui, state),
         PanelId::Fonts => fonts_links_sign_meta::show_fonts_panel(ui, state),
         PanelId::Links => fonts_links_sign_meta::show_links_panel(ui, state),
@@ -24,5 +27,6 @@ pub fn render_panel_contents(ui: &mut egui::Ui, state: &mut AppState, panel: Pan
         PanelId::History => clipboard_history::show_history_panel(ui, state),
         PanelId::Console => console_settings::show_console_panel(ui, state),
         PanelId::Settings => console_settings::show_settings_panel(ui, state),
+        PanelId::Mcp => mcp_guide::show_mcp_guide_panel(ui, state),
     }
 }

@@ -10,9 +10,30 @@ use pede_ef_core::ops::sign::{add_signature, SignatureAppearance, SignatureOptio
 use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec};
 use pede_ef_core::ops::vectors::export_vector_to_svg;
 use pede_ef_render::{
-    AlignEdge, ObjectStyleUpdate, ObjectTransform, ShapeKind, ShapeSpec, TileCacheKey,
-    VisualObjectKind, VisualPageObject,
+    AlignEdge, LayerOrderOp, ObjectStyleUpdate, ObjectTransform, ShapeKind, ShapeSpec,
+    TileCacheKey, VisualObjectKind, VisualPageObject,
 };
+
+pub fn apply_layer_order_action(state: &mut AppState, op: LayerOrderOp, label: &str) {
+    let indices = state.active_selected_indices();
+    if indices.is_empty() {
+        return;
+    }
+    let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
+        return;
+    };
+    match state
+        .renderer
+        .apply_layer_order(&bytes, state.active_page, &indices, op)
+    {
+        Ok((new_bytes, updated_sel)) => {
+            state.selected_visual_objects = updated_sel.iter().copied().collect();
+            state.selected_visual_object_index = updated_sel.last().copied();
+            state.apply_pdfium_mutation(label, new_bytes);
+        }
+        Err(e) => state.log(format!("Layer reorder failed ({label}): {e}")),
+    }
+}
 
 pub fn apply_object_transform(state: &mut AppState, transform: ObjectTransform, label: &str) {
     let indices = state.active_selected_indices();
@@ -84,6 +105,8 @@ pub fn commit_inline_text_edit(state: &mut AppState) {
                 format!("Edited text in original font '{}'", outcome.font_name),
                 new_bytes,
             );
+            state.inline_edit_active = false;
+            state.active_tool = ActiveTool::Select;
         }
         Err(e) => {
             let maybe_run = state.selected_text_idx.or_else(|| {
@@ -99,7 +122,9 @@ pub fn commit_inline_text_edit(state: &mut AppState) {
                     match pede_ef_core::ops::text::edit_text_run(doc, page, run_idx, &new_text) {
                         Ok(()) => {
                             state.missing_glyph_notice = None;
+                            state.inline_edit_active = false;
                             state.commit_mutation("Edited text run", before);
+                            state.active_tool = ActiveTool::Select;
                             return;
                         }
                         Err(core_err) => {
@@ -228,6 +253,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
             smooth_scroll,
             raw_wheel_y,
             pointer_pos,
+            press_origin,
+            latest_pos,
             any_released,
         ) = ui.ctx().input(|i| {
             let wheel_y: f32 = i
@@ -246,6 +273,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
                 i.smooth_scroll_delta,
                 wheel_y,
                 i.pointer.hover_pos(),
+                i.pointer.press_origin(),
+                i.pointer.latest_pos(),
                 i.pointer.any_released(),
             )
         });
@@ -707,63 +736,75 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
 
-        // Primary drag interaction: Handles -> Marquee/Lasso (anywhere on canvas) or Object Drag -> Shape Draw
+        // Primary drag interaction: Handles -> Marquee/Lasso (from dark-grey canvas margin OR paper) / Object Drag -> Shape Draw
         let alt_down = ui.ctx().input(|i| i.modifiers.alt);
         if response.drag_started_by(egui::PointerButton::Primary) {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if state.active_tool == ActiveTool::Select {
-                    if let (Some(sr), Some(orig_bounds)) = (union_screen_rect, union_bounds_pt) {
-                        if let Some(hk) = hit_test_transform_handle(sr, pos) {
-                            let pdf_pt = screen_to_pdf(pos);
-                            state.handle_drag = Some(HandleDragState {
-                                kind: hk,
-                                start_pdf: pdf_pt,
-                                curr_pdf: pdf_pt,
-                                orig_bounds,
-                            });
+            if let Some(pos) = response.interact_pointer_pos().or(latest_pos) {
+                let start_pos = press_origin.filter(|p| avail.contains(*p)).unwrap_or(pos);
+                let curr_pos = latest_pos.unwrap_or(pos);
+                if matches!(
+                    state.active_tool,
+                    ActiveTool::Select | ActiveTool::EditText | ActiveTool::SelectVector
+                ) {
+                    if state.active_tool == ActiveTool::Select {
+                        if let (Some(sr), Some(orig_bounds)) = (union_screen_rect, union_bounds_pt) {
+                            if let Some(hk) = hit_test_transform_handle(sr, start_pos) {
+                                let pdf_pt = screen_to_pdf(start_pos);
+                                state.handle_drag = Some(HandleDragState {
+                                    kind: hk,
+                                    start_pdf: pdf_pt,
+                                    curr_pdf: pdf_pt,
+                                    orig_bounds,
+                                });
+                            }
                         }
                     }
                     if state.handle_drag.is_none() {
+                        let started_in_margin = !page_rect.contains(start_pos);
                         let start_marquee = match state.select_mode {
                             SelectMode::Lasso => true,
                             SelectMode::Box => {
                                 alt_down
-                                    || !page_rect.contains(pos)
-                                    || hit_test_visual_object(state, pw_pt, ph_pt, pos, &pdf_to_screen)
+                                    || started_in_margin
+                                    || state.active_tool != ActiveTool::Select
+                                    || hit_test_visual_object(state, pw_pt, ph_pt, start_pos, &pdf_to_screen)
                                         .is_none()
                             }
                         };
                         if start_marquee {
                             match state.select_mode {
                                 SelectMode::Box => {
-                                    state.marquee_start_screen = Some(pos);
-                                    state.marquee_curr_screen = Some(pos);
+                                    state.marquee_start_screen = Some(start_pos);
+                                    state.marquee_curr_screen = Some(curr_pos);
                                 }
                                 SelectMode::Lasso => {
                                     state.lasso_points_screen.clear();
-                                    state.lasso_points_screen.push(pos);
+                                    state.lasso_points_screen.push(start_pos);
+                                    if start_pos.distance(curr_pos) > 2.0 {
+                                        state.lasso_points_screen.push(curr_pos);
+                                    }
                                 }
                             }
                         } else if let Some(hit) =
-                            hit_test_visual_object(state, pw_pt, ph_pt, pos, &pdf_to_screen).cloned()
+                            hit_test_visual_object(state, pw_pt, ph_pt, start_pos, &pdf_to_screen).cloned()
                         {
                             if !state.selected_visual_objects.contains(&hit.object_index) {
                                 select_visual_object(state, &hit, false);
                             }
-                            state.drag_start_pdf = Some(screen_to_pdf(pos));
+                            state.drag_start_pdf = Some(screen_to_pdf(start_pos));
                             state.drag_delta_pt = (0.0, 0.0);
                         }
                     }
-                } else if state.active_tool == ActiveTool::AddShape && page_rect.contains(pos) {
-                    let pdf_pt = screen_to_pdf(pos);
+                } else if state.active_tool == ActiveTool::AddShape && page_rect.contains(start_pos) {
+                    let pdf_pt = screen_to_pdf(start_pos);
                     state.shape_draw_start_pdf = Some(pdf_pt);
-                    state.shape_draw_curr_pdf = Some(pdf_pt);
+                    state.shape_draw_curr_pdf = Some(screen_to_pdf(curr_pos));
                 }
             }
         }
 
         if response.dragged_by(egui::PointerButton::Primary) {
-            if let Some(pos) = pointer_pos {
+            if let Some(pos) = latest_pos.or(pointer_pos) {
                 if let Some(hd) = state.handle_drag.as_mut() {
                     hd.curr_pdf = screen_to_pdf(pos);
                 } else if let Some((sx, sy)) = state.drag_start_pdf {
@@ -839,6 +880,9 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
                             state.selected_visual_object_index = Some(o.object_index);
                         }
                     }
+                    if !state.selected_visual_objects.is_empty() {
+                        state.active_tool = ActiveTool::Select;
+                    }
                     state.log(format!(
                         "Box selected {} object(s)",
                         state.selected_visual_objects.len()
@@ -859,6 +903,9 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
                             state.selected_visual_objects.insert(o.object_index);
                             state.selected_visual_object_index = Some(o.object_index);
                         }
+                    }
+                    if !state.selected_visual_objects.is_empty() {
+                        state.active_tool = ActiveTool::Select;
                     }
                     state.log(format!(
                         "Lasso selected {} object(s)",
@@ -898,7 +945,13 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
                         stroke_width_pt: state.shape_stroke_width,
                     };
                     match state.renderer.add_shape_object(&bytes, state.active_page, &spec) {
-                        Ok(nb) => state.apply_pdfium_mutation("Added vector shape", nb),
+                        Ok(nb) => {
+                            state.apply_pdfium_mutation("Added vector shape", nb);
+                            if let Some(last) = state.visual_layout.objects.last().map(|o| o.object_index) {
+                                state.set_single_visual_selection(Some(last));
+                            }
+                            state.active_tool = ActiveTool::Select;
+                        }
                         Err(e) => state.log(format!("Add shape failed: {e}")),
                     }
                 }
@@ -1168,9 +1221,23 @@ fn show_object_context_menu(
                 if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
                     if add_text_box(doc, page, &spec).is_ok() {
                         state.commit_mutation("Added text box", before);
+                        state.active_tool = ActiveTool::Select;
                     }
                 }
             }
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open Layers Tab").clicked() {
+            state.focus_panel(pede_ef_plugin_api::PanelId::Layers);
+            ui.close();
+        }
+        if ui.button("OCR Scan This Page...").clicked() {
+            state.start_ocr_scan(vec![state.active_page], None);
+            ui.close();
+        }
+        if ui.button("Add Watermark...").clicked() {
+            state.show_watermark_modal = true;
             ui.close();
         }
         return;
@@ -1298,6 +1365,25 @@ fn show_object_context_menu(
         }
         if ui.button("Rotate 180°").clicked() {
             apply_object_transform(state, ObjectTransform::RotateDeg(180.0), "Rotate 180°");
+            ui.close();
+        }
+    });
+
+    ui.menu_button("Arrange Layer...", |ui| {
+        if ui.button("Bring to Front (])").clicked() {
+            apply_layer_order_action(state, LayerOrderOp::BringToFront, "Bring to Front (])");
+            ui.close();
+        }
+        if ui.button("Bring Forward (Ctrl+])").clicked() {
+            apply_layer_order_action(state, LayerOrderOp::BringForward, "Bring Forward (Ctrl+])");
+            ui.close();
+        }
+        if ui.button("Send Backward (Ctrl+[)").clicked() {
+            apply_layer_order_action(state, LayerOrderOp::SendBackward, "Send Backward (Ctrl+[)");
+            ui.close();
+        }
+        if ui.button("Send to Back ([)").clicked() {
+            apply_layer_order_action(state, LayerOrderOp::SendToBack, "Send to Back ([)");
             ui.close();
         }
     });
@@ -1537,7 +1623,8 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
     let any_modal_open = state.show_merge_modal
         || state.show_print_modal
-        || state.show_save_modal;
+        || state.show_save_modal
+        || state.show_watermark_modal;
 
     if !any_modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.handle_drag = None;
@@ -1550,6 +1637,7 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         state.shape_draw_curr_pdf = None;
         if !ctx.egui_wants_keyboard_input() || state.inline_edit_active {
             state.clear_transient_selection();
+            state.active_tool = ActiveTool::Select;
         }
         return;
     }
@@ -1573,8 +1661,31 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     }
 
-    // Ctrl+C / Ctrl+V / Ctrl+D: Copy, Paste, Duplicate objects
+    // Ctrl+A / Ctrl+C / Ctrl+V / Ctrl+D / Ctrl+] / Ctrl+[ (Figma layer step & clipboard)
     if ctrl && !alt && !shift {
+        if ctx.input(|i| i.key_pressed(egui::Key::A)) {
+            let pw = state.visual_layout.width_pt;
+            let ph = state.visual_layout.height_pt;
+            state.selected_visual_objects = state
+                .visual_layout
+                .objects
+                .iter()
+                .filter(|o| !is_page_background_obj(o, pw, ph))
+                .map(|o| o.object_index)
+                .collect();
+            state.selected_visual_object_index =
+                state.selected_visual_objects.iter().next_back().copied();
+            state.inline_edit_active = false;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
+            apply_layer_order_action(state, LayerOrderOp::BringForward, "Bring Forward (Ctrl+])");
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
+            apply_layer_order_action(state, LayerOrderOp::SendBackward, "Send Backward (Ctrl+[)");
+            return;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::C)) {
             state.copy_selection_to_clipboard();
             return;
@@ -1619,7 +1730,7 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     }
 
-    // Flip H / Flip V: Shift + H / V
+    // Flip H / Flip V + Figma Zoom (Shift+1 Fit, Shift+0 100%)
     if shift && !ctrl && !alt {
         if ctx.input(|i| i.key_pressed(egui::Key::H)) {
             apply_object_transform(state, ObjectTransform::FlipHorizontal, "Flip Horizontal (Shift+H)");
@@ -1627,6 +1738,11 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::V)) {
             apply_object_transform(state, ObjectTransform::FlipVertical, "Flip Vertical (Shift+V)");
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Num1) || i.key_pressed(egui::Key::Num0)) {
+            state.zoom = 1.0;
+            state.pan_offset = egui::Vec2::ZERO;
             return;
         }
     }
@@ -1643,11 +1759,23 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             apply_object_transform(state, ObjectTransform::Translate { dx_pt: 0.0, dy_pt: -step }, "Nudge Down");
         } else if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
             apply_object_transform(state, ObjectTransform::Delete, "Deleted selection");
+        } else if !ctrl && !alt && !shift && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Some(vo) = state.selected_visual_object().cloned() {
+                if vo.kind == VisualObjectKind::Text {
+                    state.edit_text_buffer = vo.text.unwrap_or_default();
+                    state.inline_edit_active = true;
+                    state.inline_edit_request_focus = true;
+                }
+            }
         }
     }
 
     if !ctrl && !alt && !shift {
-        if ctx.input(|i| i.key_pressed(egui::Key::V)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
+            apply_layer_order_action(state, LayerOrderOp::BringToFront, "Bring to Front (])");
+        } else if ctx.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
+            apply_layer_order_action(state, LayerOrderOp::SendToBack, "Send to Back ([)");
+        } else if ctx.input(|i| i.key_pressed(egui::Key::V)) {
             state.active_tool = ActiveTool::Select;
         } else if ctx.input(|i| i.key_pressed(egui::Key::H)) {
             state.active_tool = ActiveTool::Pan;
@@ -1709,6 +1837,7 @@ fn handle_page_click(
                         );
                         if let Ok(name) = res {
                             state.commit_mutation(format!("Placed image {name}"), before);
+                            state.active_tool = ActiveTool::Select;
                         }
                     }
                 }
@@ -1737,7 +1866,13 @@ fn handle_page_click(
                     stroke_width_pt: state.shape_stroke_width,
                 };
                 match state.renderer.add_shape_object(&bytes, state.active_page, &spec) {
-                    Ok(nb) => state.apply_pdfium_mutation("Inserted shape", nb),
+                    Ok(nb) => {
+                        state.apply_pdfium_mutation("Inserted shape", nb);
+                        if let Some(last) = state.visual_layout.objects.last().map(|o| o.object_index) {
+                            state.set_single_visual_selection(Some(last));
+                        }
+                        state.active_tool = ActiveTool::Select;
+                    }
                     Err(e) => state.log(format!("Insert shape failed: {e}")),
                 }
             }
@@ -1766,6 +1901,7 @@ fn handle_page_click(
                     .is_ok()
                     {
                         state.commit_mutation(format!("Added link {uri}"), before);
+                        state.active_tool = ActiveTool::Select;
                     }
                 }
             }
@@ -1790,6 +1926,10 @@ fn handle_page_click(
             if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
                 if add_text_box(doc, page, &spec).is_ok() {
                     state.commit_mutation("Added text box", before);
+                    if let Some(last) = state.visual_layout.objects.last().map(|o| o.object_index) {
+                        state.set_single_visual_selection(Some(last));
+                    }
+                    state.active_tool = ActiveTool::Select;
                 }
             }
         }
@@ -1819,6 +1959,7 @@ fn handle_page_click(
                 .is_ok()
                 {
                     state.commit_mutation("Placed signature", before);
+                    state.active_tool = ActiveTool::Select;
                 }
             }
         }

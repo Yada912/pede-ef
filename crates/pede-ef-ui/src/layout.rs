@@ -30,7 +30,7 @@ impl WorkspaceLayout {
         let mut dock_state = DockState::new(vec![PanelId::Canvas]);
         let [center, _left] = dock_state
             .main_surface_mut()
-            .split_left(NodeIndex::root(), 0.19, vec![PanelId::Pages]);
+            .split_left(NodeIndex::root(), 0.19, vec![PanelId::Pages, PanelId::Layers]);
         let [center, _right] = dock_state.main_surface_mut().split_right(
             center,
             0.73,
@@ -50,7 +50,7 @@ impl WorkspaceLayout {
             .split_above(center, 0.08, vec![PanelId::Toolbar]);
         let [_center, _bottom] = dock_state
             .main_surface_mut()
-            .split_below(center, 0.78, vec![PanelId::Console]);
+            .split_below(center, 0.78, vec![PanelId::Console, PanelId::Mcp]);
 
         Self {
             dock_state,
@@ -60,7 +60,13 @@ impl WorkspaceLayout {
 
     pub fn load_or_default(path: &Path) -> Self {
         if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(layout) = serde_json::from_str::<Self>(&raw) {
+            if let Ok(mut layout) = serde_json::from_str::<Self>(&raw) {
+                if !layout.is_visible(PanelId::Layers) {
+                    layout.dock_state.push_to_focused_leaf(PanelId::Layers);
+                }
+                if !layout.is_visible(PanelId::Mcp) {
+                    layout.dock_state.push_to_focused_leaf(PanelId::Mcp);
+                }
                 return layout;
             }
         }
@@ -204,6 +210,20 @@ impl<'a> TabViewer for DockViewer<'a> {
         } else {
             self.close_requests.push(*tab);
             OnCloseResponse::Close
+        }
+    }
+
+    fn scroll_bars(&self, _tab: &Self::Tab) -> [bool; 2] {
+        [false, false]
+    }
+
+    fn tab_style_override(&self, tab: &Self::Tab, global_style: &egui_dock::TabStyle) -> Option<egui_dock::TabStyle> {
+        if *tab == PanelId::Canvas || *tab == PanelId::Toolbar {
+            let mut s = global_style.clone();
+            s.tab_body.inner_margin = egui::Margin::ZERO;
+            Some(s)
+        } else {
+            None
         }
     }
 }

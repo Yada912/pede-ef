@@ -1,5 +1,5 @@
 use crate::icons::{icon_button, tool_button, IconKind};
-use crate::state::{AppState, MergeEntry, MergeEntrySource};
+use crate::state::{AppState, MergeEntry, MergeEntrySource, PaperUnit};
 use crate::theme::to_color32;
 use crate::widgets::draw_drop_overlay;
 use eframe::egui;
@@ -11,7 +11,7 @@ use pede_ef_core::ops::pages::{
     Orientation, PaperSize, ResizeMode,
 };
 use pede_ef_core::PdfDocumentHandle;
-use pede_ef_render::TileCacheKey;
+use pede_ef_render::{PageImageFormat, TileCacheKey};
 use std::path::PathBuf;
 
 pub fn show_pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
@@ -105,9 +105,10 @@ pub fn show_pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
         if ui.small_button("Apply Size").clicked() {
             let pages = selected_or_active(state);
             let sz = state.target_paper;
+            let mode = state.page_resize_mode;
             let before = state.snapshot_before_mutation();
             if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
-                if resize_pages(doc, &pages, sz, ResizeMode::Fit).is_ok() {
+                if resize_pages(doc, &pages, sz, mode).is_ok() {
                     state.commit_mutation("Resized selected page(s)", before);
                 }
             }
@@ -137,6 +138,94 @@ pub fn show_pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     });
+
+    if matches!(state.target_paper, PaperSize::Custom { .. }) {
+        let unit = state.custom_paper_unit;
+        let mut w_val = unit.from_pt(state.custom_paper_w);
+        let mut h_val = unit.from_pt(state.custom_paper_h);
+        let mut dim_changed = false;
+        egui::Frame::NONE
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .inner_margin(4.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("Custom W:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut w_val)
+                                .speed(1.0)
+                                .range(unit.from_pt(36.0)..=unit.from_pt(14400.0)),
+                        )
+                        .changed()
+                    {
+                        dim_changed = true;
+                    }
+                    ui.small("H:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut h_val)
+                                .speed(1.0)
+                                .range(unit.from_pt(36.0)..=unit.from_pt(14400.0)),
+                        )
+                        .changed()
+                    {
+                        dim_changed = true;
+                    }
+                    egui::ComboBox::from_id_salt("custom_paper_unit_combo")
+                        .selected_text(unit.label())
+                        .width(46.0)
+                        .show_ui(ui, |ui| {
+                            for u in PaperUnit::ALL {
+                                ui.selectable_value(&mut state.custom_paper_unit, u, u.label());
+                            }
+                        });
+                    if ui.small_button("↔ Swap").on_hover_text("Swap width and height").clicked() {
+                        std::mem::swap(&mut state.custom_paper_w, &mut state.custom_paper_h);
+                        w_val = state.custom_paper_unit.from_pt(state.custom_paper_w);
+                        h_val = state.custom_paper_unit.from_pt(state.custom_paper_h);
+                        state.target_paper = PaperSize::Custom {
+                            width_pt: state.custom_paper_w,
+                            height_pt: state.custom_paper_h,
+                        };
+                    }
+                    if ui.small_button("From Page").on_hover_text("Load dimensions from active page").clicked() {
+                        if let Some(s) = state.handle.as_ref().and_then(|h| h.pages.get(state.active_page)) {
+                            let pw = (s.media_box[2] - s.media_box[0]).abs().max(36.0);
+                            let ph = (s.media_box[3] - s.media_box[1]).abs().max(36.0);
+                            state.custom_paper_w = pw;
+                            state.custom_paper_h = ph;
+                            state.target_paper = PaperSize::Custom {
+                                width_pt: pw,
+                                height_pt: ph,
+                            };
+                        }
+                    }
+                    let mode_lbl = match state.page_resize_mode {
+                        ResizeMode::Fit => "Fit",
+                        ResizeMode::FillCrop => "FillCrop",
+                        ResizeMode::Stretch => "Stretch",
+                        ResizeMode::CenterKeepScale => "Center",
+                    };
+                    egui::ComboBox::from_id_salt("resize_mode_combo")
+                        .selected_text(mode_lbl)
+                        .width(78.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut state.page_resize_mode, ResizeMode::Fit, "Fit");
+                            ui.selectable_value(&mut state.page_resize_mode, ResizeMode::FillCrop, "FillCrop");
+                            ui.selectable_value(&mut state.page_resize_mode, ResizeMode::Stretch, "Stretch");
+                            ui.selectable_value(&mut state.page_resize_mode, ResizeMode::CenterKeepScale, "CenterKeepScale");
+                        });
+                });
+            });
+        if dim_changed {
+            state.custom_paper_w = unit.to_pt(w_val).clamp(36.0, 14400.0);
+            state.custom_paper_h = unit.to_pt(h_val).clamp(36.0, 14400.0);
+            state.target_paper = PaperSize::Custom {
+                width_pt: state.custom_paper_w,
+                height_pt: state.custom_paper_h,
+            };
+        }
+    }
 
     ui.small("Tip: Drag pages to reorder | Right-click for page actions | Drop images here.");
     ui.separator();
@@ -377,6 +466,30 @@ pub fn show_pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
                         ctx_action = Some(PageCtxAction::ExtractToFile);
                         ui.close();
                     }
+                    ui.menu_button("Extract Page(s) as Image...", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.small("DPI:");
+                            for dpi in [150u32, 300, 600] {
+                                ui.selectable_value(&mut state.page_export_dpi, dpi, format!("{dpi}"));
+                            }
+                        });
+                        ui.separator();
+                        for &fmt in PageImageFormat::all() {
+                            if ui.button(fmt.label()).clicked() {
+                                ctx_action = Some(PageCtxAction::ExportImage(Some(fmt)));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Save As (Choose Extension)...").clicked() {
+                            ctx_action = Some(PageCtxAction::ExportImage(None));
+                            ui.close();
+                        }
+                    });
+                    if ui.button("OCR Scan Selected Page(s)").clicked() {
+                        ctx_action = Some(PageCtxAction::OcrPages);
+                        ui.close();
+                    }
                     if ui.button("Open Page(s) in New Tab").clicked() {
                         ctx_action = Some(PageCtxAction::OpenInNewTab);
                         ui.close();
@@ -431,6 +544,8 @@ enum PageCtxAction {
     InsertBlankAfter(usize),
     InsertImagesAfter(usize),
     ExtractToFile,
+    ExportImage(Option<PageImageFormat>),
+    OcrPages,
     OpenInNewTab,
     SendToCombine,
     Delete,
@@ -521,6 +636,63 @@ fn execute_page_ctx_action(state: &mut AppState, act: PageCtxAction) {
                     }
                 }
             }
+        }
+        PageCtxAction::ExportImage(opt_fmt) => {
+            let Some(pdf_bytes) = state.latest_pdf_bytes() else {
+                return;
+            };
+            let pages = selected_or_active(state);
+            let dpi = state.page_export_dpi;
+            if pages.len() == 1 {
+                let p = pages[0];
+                let default_ext = opt_fmt.unwrap_or(PageImageFormat::Png).extension();
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "tiff", "ico", "tga"])
+                    .set_file_name(&format!("page_{}.{}", p + 1, default_ext))
+                    .save_file()
+                {
+                    let fmt = opt_fmt.unwrap_or_else(|| {
+                        dest.extension()
+                            .and_then(|e| e.to_str())
+                            .and_then(PageImageFormat::from_extension)
+                            .unwrap_or(PageImageFormat::Png)
+                    });
+                    match state.renderer.export_page_as_image_file(&pdf_bytes, p, dpi, fmt, &dest) {
+                        Ok(written) => state.log(format!(
+                            "Exported Page {} as {} ({written} bytes) to {}",
+                            p + 1,
+                            fmt.extension().to_ascii_uppercase(),
+                            dest.display()
+                        )),
+                        Err(e) => state.log(format!("Page image export failed: {e}")),
+                    }
+                }
+            } else {
+                let fmt = opt_fmt.unwrap_or(PageImageFormat::Png);
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let mut ok_count = 0usize;
+                    for &p in &pages {
+                        let out = dir.join(format!("page_{:04}.{}", p + 1, fmt.extension()));
+                        if state
+                            .renderer
+                            .export_page_as_image_file(&pdf_bytes, p, dpi, fmt, &out)
+                            .is_ok()
+                        {
+                            ok_count += 1;
+                        }
+                    }
+                    state.log(format!(
+                        "Exported {ok_count}/{} page(s) as {} ({dpi} DPI) to {}",
+                        pages.len(),
+                        fmt.extension().to_ascii_uppercase(),
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        PageCtxAction::OcrPages => {
+            let pages = selected_or_active(state);
+            state.start_ocr_scan(pages, None);
         }
         PageCtxAction::OpenInNewTab => {
             state.ensure_core_synced();

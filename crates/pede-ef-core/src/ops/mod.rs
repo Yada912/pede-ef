@@ -4,6 +4,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 pub mod export;
 pub mod fonts;
+pub mod fs_props;
 pub mod images;
 pub mod links;
 pub mod merge;
@@ -12,6 +13,7 @@ pub mod pages;
 pub mod sign;
 pub mod text;
 pub mod vectors;
+pub mod watermark;
 
 pub fn page_ids(doc: &Document) -> Vec<ObjectId> {
     doc.get_pages().into_values().collect()
@@ -172,6 +174,24 @@ pub fn append_page_operations(doc: &mut Document, page_id: ObjectId, extra_ops: 
         Content::decode(&raw).map(|c| c.operations).unwrap_or_default()
     };
     ops.extend(extra_ops);
+    let encoded = Content { operations: ops }.encode()?;
+    replace_page_content_stream(doc, page_id, encoded)
+}
+
+pub fn prepend_page_operations(doc: &mut Document, page_id: ObjectId, pre_ops: Vec<Operation>) -> Result<()> {
+    let raw = doc.get_page_content_with_limit(page_id, 64 * 1024 * 1024).unwrap_or_default();
+    let existing = if raw.is_empty() {
+        Vec::new()
+    } else {
+        Content::decode(&raw).map(|c| c.operations).unwrap_or_default()
+    };
+    let mut ops = Vec::with_capacity(pre_ops.len() + existing.len() + 2);
+    ops.extend(pre_ops);
+    if !existing.is_empty() {
+        ops.push(Operation::new("q", vec![]));
+        ops.extend(existing);
+        ops.push(Operation::new("Q", vec![]));
+    }
     let encoded = Content { operations: ops }.encode()?;
     replace_page_content_stream(doc, page_id, encoded)
 }

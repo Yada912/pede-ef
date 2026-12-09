@@ -3,7 +3,7 @@ use crate::canvas::{
     copy_image_to_clipboard, copy_text_formatting, copy_text_to_clipboard, paste_text_formatting,
 };
 use crate::icons::{icon_button, IconKind};
-use crate::state::{ActiveTool, AppState, SelectSimilarMode};
+use crate::state::{format_byte_size, ActiveTool, AppState, SelectSimilarMode};
 use crate::theme::to_color32;
 use crate::widgets::figma_number_field;
 use eframe::egui;
@@ -25,6 +25,109 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
     let sel_count = state.selected_visual_objects.len();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        if state.selection_union_bounds_pt().is_none() {
+            egui::Frame::NONE
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .inner_margin(6.0)
+                .show(ui, |ui| {
+                    let doc_name = state
+                        .tabs
+                        .get(state.active_tab_idx)
+                        .map(|t| t.title.as_str())
+                        .unwrap_or("Document");
+                    ui.strong("Selected PDF & Page Properties");
+                    ui.small(format!(
+                        "{doc_name} · Page {} of {}",
+                        state.active_page + 1,
+                        state.page_count().max(1)
+                    ));
+                    if let Some((pw, ph)) = state.rendered_page_dimensions.get(&state.active_page).copied().or_else(|| {
+                        state.handle.as_ref().and_then(|h| h.pages.get(state.active_page)).map(|p| {
+                            ((p.media_box[2] - p.media_box[0]).abs(), (p.media_box[3] - p.media_box[1]).abs())
+                        })
+                    }) {
+                        ui.small(format!(
+                            "Dimensions: {:.1} × {:.1} pt ({:.1} × {:.1} mm)",
+                            pw,
+                            ph,
+                            pw * 25.4 / 72.0,
+                            ph * 25.4 / 72.0
+                        ));
+                    }
+                    let disk_str = state
+                        .disk_file_size_bytes
+                        .map(format_byte_size)
+                        .unwrap_or_else(|| "Unsaved".into());
+                    let pot_str = state
+                        .potential_file_size_bytes()
+                        .map(format_byte_size)
+                        .unwrap_or_else(|| "0 B".into());
+                    ui.small(format!("Size: {disk_str} -> After edits: {pot_str}"));
+
+                    ui.separator();
+                    ui.strong("OCR Scan & Text Arrangement");
+                    ui.small("Uses Windows OCR + column ordering & font matching to turn scanned text into editable blocks.");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small("Lang:");
+                        egui::ComboBox::from_id_salt("ocr_lang_combo")
+                            .selected_text(&state.ocr_selected_lang)
+                            .width(86.0)
+                            .show_ui(ui, |ui| {
+                                for l in &state.ocr_languages {
+                                    ui.selectable_value(&mut state.ocr_selected_lang, l.clone(), l);
+                                }
+                            });
+                        if ui.small_button("Detect").on_hover_text("Detect installed OS OCR language packs").clicked() {
+                            state.refresh_ocr_languages();
+                        }
+                        ui.small("DPI:");
+                        egui::ComboBox::from_id_salt("ocr_dpi_combo")
+                            .selected_text(format!("{}", state.ocr_dpi))
+                            .width(62.0)
+                            .show_ui(ui, |ui| {
+                                for d in [150u32, 240, 300] {
+                                    ui.selectable_value(&mut state.ocr_dpi, d, format!("{d}"));
+                                }
+                            });
+                    });
+                    ui.checkbox(
+                        &mut state.ocr_replace_background,
+                        "Cover scanned raster behind arranged text",
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let can_scan = !state.ocr_in_progress && state.page_count() > 0;
+                        if ui
+                            .add_enabled(can_scan, egui::Button::new("OCR Scan Current Page"))
+                            .clicked()
+                        {
+                            state.start_ocr_scan(vec![state.active_page], None);
+                        }
+                        if ui
+                            .add_enabled(can_scan, egui::Button::new("OCR All Pages"))
+                            .clicked()
+                        {
+                            let all: Vec<usize> = (0..state.page_count()).collect();
+                            state.start_ocr_scan(all, None);
+                        }
+                    });
+                    if state.ocr_in_progress {
+                        ui.colored_label(accent, "Scanning page(s) with OCR model...");
+                    } else if let Some(summary) = &state.ocr_last_summary {
+                        ui.small(summary);
+                    }
+
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Add Watermark...").clicked() {
+                            state.show_watermark_modal = true;
+                        }
+                        if ui.small_button("Metadata & Signatures...").clicked() {
+                            state.focus_panel(pede_ef_plugin_api::PanelId::Metadata);
+                        }
+                    });
+                });
+            ui.separator();
+        }
         if let Some([bx, by, bw, bh]) = state.selection_union_bounds_pt() {
             let primary = state.selected_visual_object().cloned();
             ui.horizontal(|ui| {
@@ -218,10 +321,16 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
             // Select Similar shortcuts row
             ui.horizontal_wrapped(|ui| {
                 ui.small("Select Similar:");
-                if primary.as_ref().is_some_and(|o| o.kind == VisualObjectKind::Image)
-                    && ui.small_button("Same Image").clicked()
-                {
-                    state.select_similar_objects(SelectSimilarMode::SameImage);
+                if primary.as_ref().is_some_and(|o| o.kind == VisualObjectKind::Image) {
+                    if ui.small_button("Same Image").clicked() {
+                        state.select_similar_objects(SelectSimilarMode::SameImage);
+                    }
+                    if ui
+                        .add_enabled(!state.ocr_in_progress, egui::Button::new("OCR Image Region").small())
+                        .clicked()
+                    {
+                        state.start_ocr_scan(vec![state.active_page], Some([bx, by, bw, bh]));
+                    }
                 }
                 if primary.as_ref().is_some_and(|o| o.kind == VisualObjectKind::Text) {
                     if ui.small_button("Same Text").clicked() {
@@ -318,6 +427,7 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                         if edit_text_run(doc, page, ti, &new_text).is_ok() {
                             state.missing_glyph_notice = None;
                             state.commit_mutation(format!("Edited text run #{ti}"), before);
+                            state.active_tool = ActiveTool::Select;
                         }
                     }
                 }
@@ -382,6 +492,7 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                                     .is_ok()
                                     {
                                         state.commit_mutation(format!("Transformed image {name}"), before);
+                                        state.active_tool = ActiveTool::Select;
                                     }
                                 }
                             }
@@ -500,6 +611,7 @@ pub fn show_objects_panel(ui: &mut egui::Ui, state: &mut AppState) {
                             .is_ok()
                             {
                                 state.commit_mutation(format!("Added image {}", p.display()), before);
+                                state.active_tool = ActiveTool::Select;
                             }
                         }
                     }

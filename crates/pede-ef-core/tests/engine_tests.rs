@@ -520,3 +520,181 @@ fn merge_pdfs_combines_documents_and_images() {
     .unwrap();
     assert_eq!(merged.get_pages().len(), 2);
 }
+
+#[test]
+fn watermark_extended_metadata_signatures_and_previous_revisions() {
+    use pede_ef_core::ops::metadata::{
+        detect_pdf_eof_revisions, extract_pdf_revision_bytes, format_pdf_date_human,
+        human_to_pdf_date, read_catalog_attributes, write_catalog_attributes,
+        PdfCatalogAttributes,
+    };
+    use pede_ef_core::ops::sign::{
+        list_digital_signatures, read_catalog_signature_perms, remove_digital_signature,
+        update_signature_metadata, write_catalog_signature_perms,
+    };
+    use pede_ef_core::ops::watermark::{
+        apply_watermark, WatermarkAnchor, WatermarkSource, WatermarkSpec, WatermarkTiling,
+    };
+
+    let dir = temp_dir("v020_features");
+    let mut doc = build_rich_fixture_pdf(2);
+
+    // 1. Text Grid Behind-Content Watermark & Image Single-Anchor Watermark
+    let wm_text = WatermarkSpec {
+        source: WatermarkSource::Text {
+            text: "CONFIDENTIAL".into(),
+            font_name: "Helvetica-Bold".into(),
+            font_size_pt: 42.0,
+            color_rgb: [140, 140, 160],
+        },
+        scale: 1.1,
+        angle_deg: 35.0,
+        opacity: 0.25,
+        tiling: WatermarkTiling::Grid {
+            gap_x_pt: 220.0,
+            gap_y_pt: 180.0,
+            stagger_rows: true,
+            margin_pt: 36.0,
+        },
+        behind_content: true,
+    };
+    assert_eq!(apply_watermark(&mut doc, &[0, 1], &wm_text).unwrap(), 2);
+
+    let wm_img = WatermarkSpec {
+        source: WatermarkSource::Image {
+            image_bytes: make_png_bytes(24, 24, [20, 90, 220, 255]),
+            base_width_pt: 100.0,
+        },
+        scale: 1.0,
+        angle_deg: -15.0,
+        opacity: 0.4,
+        tiling: WatermarkTiling::Single {
+            anchor: WatermarkAnchor::BottomRight,
+            offset_x_pt: 20.0,
+            offset_y_pt: 20.0,
+        },
+        behind_content: false,
+    };
+    assert_eq!(apply_watermark(&mut doc, &[0], &wm_img).unwrap(), 1);
+    assert!(
+        !list_page_images(&doc, 0).unwrap().is_empty(),
+        "Image watermark should embed image XObject on page 0"
+    );
+
+    // Verify /ExtGState watermark opacity resource was registered on page 0
+    let p0_id = *doc.get_pages().values().next().unwrap();
+    let res_id_or_dict = doc.get_dictionary(p0_id).unwrap().get(b"Resources").unwrap();
+    let has_extg = match res_id_or_dict {
+        Object::Dictionary(d) => d.has(b"ExtGState"),
+        Object::Reference(id) => doc.get_dictionary(*id).unwrap().has(b"ExtGState"),
+        _ => false,
+    };
+    assert!(has_extg, "Expected /ExtGState entry for watermark opacity");
+
+    // 2. Extended Metadata, Dates, Owner & Catalog Attributes
+    assert_eq!(
+        format_pdf_date_human("D:20261209153045Z"),
+        "2026-12-09 15:30:45"
+    );
+    assert_eq!(
+        human_to_pdf_date("2026-12-09 15:30:45"),
+        "D:20261209153045Z"
+    );
+    let meta = PdfMetadata {
+        title: Some("Extended Release".into()),
+        owner: Some("Org Legal".into()),
+        trapped: Some("False".into()),
+        creation_date: Some(human_to_pdf_date("2026-12-09 10:00:00")),
+        mod_date: Some(human_to_pdf_date("2026-12-09 12:00:00")),
+        ..Default::default()
+    };
+    write_metadata(&mut doc, &meta).unwrap();
+    let attrs = PdfCatalogAttributes {
+        pdf_version: "1.7".into(),
+        language: Some("en-US".into()),
+        page_layout: Some("TwoColumnLeft".into()),
+        page_mode: Some("UseOutlines".into()),
+    };
+    write_catalog_attributes(&mut doc, &attrs).unwrap();
+
+    let meta_back = read_metadata(&doc);
+    assert_eq!(meta_back.owner.as_deref(), Some("Org Legal"));
+    assert_eq!(meta_back.trapped.as_deref(), Some("False"));
+    let attrs_back = read_catalog_attributes(&doc);
+    assert_eq!(attrs_back.pdf_version, "1.7");
+    assert_eq!(attrs_back.language.as_deref(), Some("en-US"));
+    assert_eq!(attrs_back.page_layout.as_deref(), Some("TwoColumnLeft"));
+    assert_eq!(attrs_back.page_mode.as_deref(), Some("UseOutlines"));
+
+    // 3. Catalog Signature (/Perms /DocMDP) & Embedded Signature Fields
+    write_catalog_signature_perms(&mut doc, Some(2), Some(3)).unwrap();
+    let perms = read_catalog_signature_perms(&doc);
+    assert!(perms.has_perms);
+    assert_eq!(perms.doc_mdp_access_permissions, Some(2));
+    assert_eq!(perms.sig_flags, 3);
+
+    add_signature(
+        &mut doc,
+        0,
+        [72.0, 80.0, 160.0, 44.0],
+        &SignatureAppearance::TypedText {
+            text: "Alice".into(),
+            color_rgb: [10, 30, 90],
+        },
+        &SignatureOptions {
+            signer_name: "Alice".into(),
+            reason: Some("Approval".into()),
+            add_acroform_sig_field: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sigs = list_digital_signatures(&doc);
+    assert_eq!(sigs.len(), 1);
+    update_signature_metadata(
+        &mut doc,
+        sigs[0].field_object_id,
+        Some("Alice Updated"),
+        Some("Final Review"),
+        Some("Jakarta"),
+        Some("alice@example.com"),
+    )
+    .unwrap();
+    let sigs2 = list_digital_signatures(&doc);
+    assert_eq!(sigs2[0].signer_name.as_deref(), Some("Alice Updated"));
+    assert_eq!(sigs2[0].location.as_deref(), Some("Jakarta"));
+    assert!(remove_digital_signature(&mut doc, sigs2[0].field_object_id).unwrap());
+    assert!(list_digital_signatures(&doc).is_empty());
+
+    // 4. Previous Incremental %%EOF Versions Detection & Recovery
+    let base_path = dir.join("base_rev.pdf");
+    let base_bytes = save_document_to_bytes(&mut doc).unwrap();
+    fs::write(&base_path, &base_bytes).unwrap();
+
+    let mut handle = PdfDocumentHandle::open_mmap(&base_path).unwrap();
+    write_metadata(
+        handle.ensure_loaded_doc().unwrap(),
+        &PdfMetadata {
+            title: Some("Incremental Rev 2".into()),
+            ..meta_back
+        },
+    )
+    .unwrap();
+    let inc_path = dir.join("two_revs.pdf");
+    export_document(&mut handle, &inc_path, ExportMode::OriginalContextIncremental).unwrap();
+
+    let raw = fs::read(&inc_path).unwrap();
+    let revs = detect_pdf_eof_revisions(&raw);
+    assert!(revs.len() >= 2, "Expected >= 2 %%EOF revisions, got {}", revs.len());
+    assert!(!revs[0].is_current);
+    assert!(revs.last().unwrap().is_current);
+
+    let rev1_bytes = extract_pdf_revision_bytes(&raw, revs[0].byte_end_offset);
+    let rev1_doc = Document::load_mem(&rev1_bytes).unwrap();
+    assert_eq!(
+        read_metadata(&rev1_doc).title.as_deref(),
+        Some("Extended Release")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

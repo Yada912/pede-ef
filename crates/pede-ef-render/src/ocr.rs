@@ -1,0 +1,666 @@
+use crate::{pick_builtin_pdfium_font, CachedFrame, HybridRenderer, RenderError, PDFIUM_INSTANCE};
+use image::{DynamicImage, ImageEncoder, RgbaImage};
+use pede_ef_core::ops::page_media_box;
+use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec};
+use pdfium_render::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrOptions {
+    pub language: Option<String>,
+    pub dpi: u32,
+    pub replace_background: bool,
+    pub crop_rect_pt: Option<[f64; 4]>,
+}
+
+impl Default for OcrOptions {
+    fn default() -> Self {
+        Self {
+            language: None,
+            dpi: 240,
+            replace_background: true,
+            crop_rect_pt: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrWordBox {
+    pub text: String,
+    pub x_px: f64,
+    pub y_px: f64,
+    pub w_px: f64,
+    pub h_px: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawOcrLine {
+    pub words: Vec<OcrWordBox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrTextBlock {
+    pub text: String,
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub font_name: String,
+    pub font_size_pt: f32,
+    pub text_rgb: [u8; 3],
+    pub bg_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrPageReport {
+    pub page_index: usize,
+    pub blocks: Vec<OcrTextBlock>,
+    pub full_text: String,
+    pub language_used: String,
+}
+
+#[derive(Deserialize)]
+struct PsOcrOutput {
+    lang: Option<String>,
+    lines: Vec<PsOcrLine>,
+}
+
+#[derive(Deserialize)]
+struct PsOcrLine {
+    words: Vec<PsOcrWord>,
+}
+
+#[derive(Deserialize)]
+struct PsOcrWord {
+    t: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn available_ocr_languages() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+            $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]; \
+            [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag }";
+        if let Ok(out) = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                let langs: Vec<String> = s
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                if !langs.is_empty() {
+                    return langs;
+                }
+            }
+        }
+    }
+    vec!["en-US".to_string()]
+}
+
+pub fn run_winrt_ocr_on_png(
+    png_bytes: &[u8],
+    lang: Option<&str>,
+) -> Result<(String, Vec<RawOcrLine>), RenderError> {
+    #[cfg(not(windows))]
+    {
+        let _ = (png_bytes, lang);
+        return Err(RenderError::Render(
+            "Built-in WinRT OCR is only available on Windows".into(),
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = std::env::temp_dir().join(format!("pede_ef_ocr_{ts}.png"));
+        std::fs::write(&tmp_path, png_bytes)
+            .map_err(|e| RenderError::Render(format!("Failed staging OCR bitmap: {e}")))?;
+        let _guard = TempFileGuard(tmp_path.clone());
+
+        let escaped_path = tmp_path.to_string_lossy().replace('\'', "''");
+        let lang_arg = lang
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"))
+            .map(|l| format!("'{}'", l.replace('\'', "''")))
+            .unwrap_or_else(|| "''".into());
+
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Foundation, ContentType = WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 }}
+function Await-Rt($op, [Type]$t) {{
+    $m = ($asTask | Where-Object {{ $_.IsGenericMethod }})[0].MakeGenericMethod($t)
+    $task = $m.Invoke($null, @($op))
+    $task.Wait()
+    return $task.Result
+}}
+$langTag = {lang_arg}
+$eng = $null
+if ($langTag -ne '') {{
+    $langObj = New-Object Windows.Globalization.Language($langTag)
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
+}}
+if ($null -eq $eng) {{
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+}}
+if ($null -eq $eng) {{
+    $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    foreach ($a in $avail) {{ $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($a); if ($eng) {{ break }} }}
+}}
+if ($null -eq $eng) {{ throw 'No Windows OCR recognizer language installed.' }}
+$file = Await-Rt ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped_path}')) ([Windows.Storage.StorageFile])
+$stream = Await-Rt ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await-Rt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await-Rt ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$res = Await-Rt ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+$linesOut = New-Object System.Collections.ArrayList
+foreach ($ln in $res.Lines) {{
+    $wArr = New-Object System.Collections.ArrayList
+    foreach ($wd in $ln.Words) {{
+        $r = $wd.BoundingRect
+        [void]$wArr.Add(@{{ t = $wd.Text; x = [double]$r.X; y = [double]$r.Y; w = [double]$r.Width; h = [double]$r.Height }})
+    }}
+    if ($wArr.Count -gt 0) {{
+        [void]$linesOut.Add(@{{ words = $wArr }})
+    }}
+}}
+@{{ lang = $eng.RecognizerLanguage.LanguageTag; lines = $linesOut }} | ConvertTo-Json -Depth 5 -Compress
+"#
+        );
+
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| RenderError::Render(format!("Failed spawning WinRT OCR: {e}")))?;
+
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(RenderError::Render(format!("OCR failed: {}", err.trim())));
+        }
+
+        let raw_json = String::from_utf8_lossy(&out.stdout);
+        let parsed: PsOcrOutput = serde_json::from_str(raw_json.trim()).map_err(|e| {
+            RenderError::Render(format!("Failed parsing OCR output: {e} | raw={raw_json}"))
+        })?;
+        let lines = parsed
+            .lines
+            .into_iter()
+            .map(|l| RawOcrLine {
+                words: l
+                    .words
+                    .into_iter()
+                    .map(|w| OcrWordBox {
+                        text: w.t,
+                        x_px: w.x,
+                        y_px: w.y,
+                        w_px: w.w,
+                        h_px: w.h,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok((parsed.lang.unwrap_or_else(|| "en-US".into()), lines))
+    }
+}
+
+fn sample_block_colors_and_metrics(
+    frame: &CachedFrame,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    words: &[OcrWordBox],
+) -> ([u8; 3], [u8; 3], f64, f64) {
+    let fw = frame.width as i32;
+    let fh = frame.height as i32;
+    if fw <= 0 || fh <= 0 || frame.rgba.len() < (fw * fh * 4) as usize {
+        return ([0, 0, 0], [255, 255, 255], 0.22, 0.0);
+    }
+
+    let rx0 = (x0.floor() as i32).clamp(0, fw - 1);
+    let ry0 = (y0.floor() as i32).clamp(0, fh - 1);
+    let rx1 = (x1.ceil() as i32).clamp(rx0 + 1, fw);
+    let ry1 = (y1.ceil() as i32).clamp(ry0 + 1, fh);
+
+    // Sample border perimeter around box for background paper color
+    let bx0 = (rx0 - 3).clamp(0, fw - 1);
+    let by0 = (ry0 - 3).clamp(0, fh - 1);
+    let bx1 = (rx1 + 3).clamp(bx0 + 1, fw);
+    let by1 = (ry1 + 3).clamp(by0 + 1, fh);
+
+    let mut bg_samples: Vec<(u32, [u8; 3])> = Vec::new();
+    for x in bx0..bx1 {
+        for y in [by0, by1 - 1] {
+            let idx = ((y * fw + x) * 4) as usize;
+            let rgb = [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]];
+            let lum = rgb[0] as u32 * 299 + rgb[1] as u32 * 587 + rgb[2] as u32 * 114;
+            bg_samples.push((lum, rgb));
+        }
+    }
+    for y in by0..by1 {
+        for x in [bx0, bx1 - 1] {
+            let idx = ((y * fw + x) * 4) as usize;
+            let rgb = [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]];
+            let lum = rgb[0] as u32 * 299 + rgb[1] as u32 * 587 + rgb[2] as u32 * 114;
+            bg_samples.push((lum, rgb));
+        }
+    }
+    bg_samples.sort_by_key(|s| s.0);
+    let bg_rgb = if bg_samples.is_empty() {
+        [255, 255, 255]
+    } else {
+        // Upper-quartile pixel minimizes neighboring strokes bleeding into border
+        bg_samples[(bg_samples.len() * 3) / 4].1
+    };
+    let bg_lum = (bg_rgb[0] as f64 * 0.299 + bg_rgb[1] as f64 * 0.587 + bg_rgb[2] as f64 * 0.114) / 255.0;
+
+    // Sample interior ink pixels vs background luminance
+    let mut ink_count = 0usize;
+    let mut total_count = 0usize;
+    let mut band_ink = [0usize; 3]; // top 20%, middle 60%, bottom 20%
+    let mut band_tot = [0usize; 3];
+    let mut ink_pixels: Vec<(f64, [u8; 3])> = Vec::new();
+
+    let h_box = (ry1 - ry0).max(1) as f64;
+    for y in ry0..ry1 {
+        let frac = (y - ry0) as f64 / h_box;
+        let b_idx = if frac < 0.20 {
+            0
+        } else if frac > 0.80 {
+            2
+        } else {
+            1
+        };
+        for x in rx0..rx1 {
+            let idx = ((y * fw + x) * 4) as usize;
+            let rgb = [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]];
+            let lum = (rgb[0] as f64 * 0.299 + rgb[1] as f64 * 0.587 + rgb[2] as f64 * 0.114) / 255.0;
+            total_count += 1;
+            band_tot[b_idx] += 1;
+            if (bg_lum - lum).abs() > 0.18 {
+                ink_count += 1;
+                band_ink[b_idx] += 1;
+                ink_pixels.push(((bg_lum - lum).abs(), rgb));
+            }
+        }
+    }
+
+    let text_rgb = if ink_pixels.is_empty() {
+        [0, 0, 0]
+    } else {
+        ink_pixels.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let top_n = (ink_pixels.len() / 3).max(1);
+        let (mut sr, mut sg, mut sb) = (0u64, 0u64, 0u64);
+        for (_, c) in &ink_pixels[..top_n] {
+            sr += c[0] as u64;
+            sg += c[1] as u64;
+            sb += c[2] as u64;
+        }
+        [
+            (sr / top_n as u64) as u8,
+            (sg / top_n as u64) as u8,
+            (sb / top_n as u64) as u8,
+        ]
+    };
+
+    let ink_density = if total_count > 0 {
+        ink_count as f64 / total_count as f64
+    } else {
+        0.22
+    };
+
+    // Serif vs Sans edge density ratio (top+bottom cap serif flare vs mid body)
+    let mid_d = if band_tot[1] > 0 {
+        band_ink[1] as f64 / band_tot[1] as f64
+    } else {
+        0.2
+    };
+    let end_d = ((band_ink[0] + band_ink[2]) as f64) / ((band_tot[0] + band_tot[2]).max(1) as f64);
+    let serif_flare = if mid_d > 0.05 { end_d / mid_d } else { 1.0 };
+
+    let _ = words;
+    (text_rgb, bg_rgb, ink_density, serif_flare)
+}
+
+pub fn infer_ocr_font_name(
+    words: &[OcrWordBox],
+    ink_density: f64,
+    serif_flare: f64,
+    hint_fonts: &[String],
+) -> String {
+    let mut char_widths = Vec::new();
+    for w in words {
+        let len = w.text.chars().count();
+        if len >= 2 && w.w_px > 4.0 {
+            char_widths.push(w.w_px / len as f64);
+        }
+    }
+    let hint_serif = hint_fonts.iter().any(|f| {
+        let l = f.to_ascii_lowercase();
+        l.contains("times") || l.contains("serif") || l.contains("georgia") || l.contains("cambria") || l.contains("garamond")
+    });
+    let hint_mono = hint_fonts.iter().any(|f| {
+        let l = f.to_ascii_lowercase();
+        l.contains("courier") || l.contains("mono") || l.contains("consolas")
+    });
+    let mut is_mono = false;
+    if !hint_serif && char_widths.len() >= 3 {
+        let mean = char_widths.iter().sum::<f64>() / char_widths.len() as f64;
+        let var = char_widths
+            .iter()
+            .map(|c| (c - mean).powi(2))
+            .sum::<f64>()
+            / char_widths.len() as f64;
+        if mean > 1.0 && (var.sqrt() / mean) < 0.06 {
+            is_mono = true;
+        }
+    }
+    let is_bold = ink_density > 0.34;
+    let is_serif = hint_serif || serif_flare > 1.18;
+
+    if is_mono || hint_mono {
+        if is_bold { "Courier-Bold".into() } else { "Courier".into() }
+    } else if is_serif {
+        if is_bold { "Times-Bold".into() } else { "Times-Roman".into() }
+    } else if is_bold {
+        "Helvetica-Bold".into()
+    } else {
+        "Helvetica".into()
+    }
+}
+
+/// Split raw OCR lines into cleanly positioned, column-separated editable text blocks
+/// using matched font style, size, and sampled ink/background colors.
+pub fn arrange_and_style_ocr_blocks(
+    raw_lines: &[RawOcrLine],
+    frame: &CachedFrame,
+    page_w_pt: f64,
+    page_h_pt: f64,
+    crop_offset_pt: (f64, f64),
+    hint_fonts: &[String],
+) -> Vec<OcrTextBlock> {
+    let fw = frame.width.max(1) as f64;
+    let fh = frame.height.max(1) as f64;
+    let pt_per_px_x = page_w_pt / fw;
+    let pt_per_px_y = page_h_pt / fh;
+
+    let mut groups: Vec<Vec<OcrWordBox>> = Vec::new();
+    for line in raw_lines {
+        if line.words.is_empty() {
+            continue;
+        }
+        let mut sorted = line.words.clone();
+        sorted.sort_by(|a, b| a.x_px.total_cmp(&b.x_px));
+        let avg_h = sorted.iter().map(|w| w.h_px).sum::<f64>() / sorted.len() as f64;
+        let gap_thresh = (avg_h * 2.2).max(24.0);
+
+        let mut cur: Vec<OcrWordBox> = Vec::new();
+        for w in sorted {
+            if let Some(prev) = cur.last() {
+                let gap = w.x_px - (prev.x_px + prev.w_px);
+                if gap > gap_thresh {
+                    groups.push(std::mem::take(&mut cur));
+                }
+            }
+            cur.push(w);
+        }
+        if !cur.is_empty() {
+            groups.push(cur);
+        }
+    }
+
+    let mut blocks = Vec::with_capacity(groups.len());
+    for words in groups {
+        let text = words
+            .iter()
+            .map(|w| w.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let x0_px = words.iter().map(|w| w.x_px).fold(f64::MAX, f64::min);
+        let y0_px = words.iter().map(|w| w.y_px).fold(f64::MAX, f64::min);
+        let x1_px = words.iter().map(|w| w.x_px + w.w_px).fold(0.0, f64::max);
+        let y1_px = words.iter().map(|w| w.y_px + w.h_px).fold(0.0, f64::max);
+
+        let w_px = (x1_px - x0_px).max(4.0);
+        let h_px = (y1_px - y0_px).max(4.0);
+
+        let x_pt = crop_offset_pt.0 + x0_px * pt_per_px_x;
+        let w_pt = w_px * pt_per_px_x;
+        let h_pt = h_px * pt_per_px_y;
+        // Convert top-down pixel Y to bottom-up PDF Y
+        let y_pt = crop_offset_pt.1 + (page_h_pt - y1_px * pt_per_px_y);
+
+        let (text_rgb, bg_rgb, ink_density, serif_flare) =
+            sample_block_colors_and_metrics(frame, x0_px, y0_px, x1_px, y1_px, &words);
+        let font_name = infer_ocr_font_name(&words, ink_density, serif_flare, hint_fonts);
+
+        let mut font_sz = (h_pt * 0.86).clamp(5.0, 96.0);
+        let est_text_w = text.chars().count() as f64 * font_sz * 0.52;
+        if est_text_w > w_pt * 1.18 && est_text_w > 1.0 {
+            font_sz = (font_sz * ((w_pt * 1.12) / est_text_w)).clamp(4.5, 96.0);
+        }
+
+        blocks.push(OcrTextBlock {
+            text,
+            x_pt,
+            y_pt,
+            width_pt: w_pt,
+            height_pt: h_pt,
+            font_name,
+            font_size_pt: font_sz as f32,
+            text_rgb,
+            bg_rgb,
+        });
+    }
+
+    // Top-to-bottom, left-to-right reading order
+    blocks.sort_by(|a, b| {
+        if (a.y_pt - b.y_pt).abs() > 8.0 {
+            b.y_pt.total_cmp(&a.y_pt)
+        } else {
+            a.x_pt.total_cmp(&b.x_pt)
+        }
+    });
+    blocks
+}
+
+impl HybridRenderer {
+    pub fn ocr_scan_and_apply(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        opts: &OcrOptions,
+        hint_fonts: &[String],
+    ) -> Result<(Vec<u8>, OcrPageReport), RenderError> {
+        let dpi = opts.dpi.clamp(120, 400);
+        let mut frame = self.render_page_at_dpi(pdf_bytes, page_index, dpi, false)?;
+
+        let loaded_doc = lopdf::Document::load_mem(pdf_bytes).map_err(pede_ef_core::CoreError::from)?;
+        let pid = pede_ef_core::ops::page_id_at(&loaded_doc, page_index)?;
+        let [mx0, my0, mx1, my1] = page_media_box(&loaded_doc, pid);
+        let page_w_pt = (mx1 - mx0).abs().max(1.0);
+        let page_h_pt = (my1 - my0).abs().max(1.0);
+
+        let (ocr_frame, span_w_pt, span_h_pt, crop_offset_pt) =
+            if let Some([cx, cy, cw, ch]) = opts.crop_rect_pt {
+                let fw = frame.width as f64;
+                let fh = frame.height as f64;
+                let px0 = (((cx - mx0.min(mx1)) / page_w_pt) * fw).floor().clamp(0.0, fw - 2.0) as u32;
+                let px1 = ((((cx + cw) - mx0.min(mx1)) / page_w_pt) * fw).ceil().clamp((px0 + 1) as f64, fw) as u32;
+                let py0 = ((1.0 - ((cy + ch) - my0.min(my1)) / page_h_pt) * fh).floor().clamp(0.0, fh - 2.0) as u32;
+                let py1 = ((1.0 - (cy - my0.min(my1)) / page_h_pt) * fh).ceil().clamp((py0 + 1) as f64, fh) as u32;
+
+                let full_img = RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+                    .ok_or_else(|| RenderError::Render("Invalid RGBA frame for OCR crop".into()))?;
+                let cropped = DynamicImage::ImageRgba8(full_img)
+                    .crop_imm(px0, py0, (px1 - px0).max(2), (py1 - py0).max(2))
+                    .to_rgba8();
+                let cropped_frame = CachedFrame {
+                    width: cropped.width(),
+                    height: cropped.height(),
+                    rgba: cropped.into_raw(),
+                    used_pdfium: frame.used_pdfium,
+                };
+                (cropped_frame, cw.max(1.0), ch.max(1.0), (cx, cy))
+            } else {
+                frame.used_pdfium = true;
+                (frame, page_w_pt, page_h_pt, (mx0.min(mx1), my0.min(my1)))
+            };
+
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes))
+            .write_image(
+                &ocr_frame.rgba,
+                ocr_frame.width,
+                ocr_frame.height,
+                image::ColorType::Rgba8.into(),
+            )
+            .map_err(|e| RenderError::Render(format!("PNG encode error for OCR: {e}")))?;
+
+        let (lang_used, raw_lines) = run_winrt_ocr_on_png(&png_bytes, opts.language.as_deref())?;
+        let blocks = arrange_and_style_ocr_blocks(
+            &raw_lines,
+            &ocr_frame,
+            span_w_pt,
+            span_h_pt,
+            crop_offset_pt,
+            hint_fonts,
+        );
+        let full_text = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        if blocks.is_empty() {
+            return Ok((
+                pdf_bytes.to_vec(),
+                OcrPageReport {
+                    page_index,
+                    blocks,
+                    full_text,
+                    language_used: lang_used,
+                },
+            ));
+        }
+
+        let new_bytes = if let Some(mutex) = PDFIUM_INSTANCE.get().filter(|_| self.pdfium_available) {
+            let pdfium = mutex
+                .lock()
+                .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+            let mut doc = pdfium
+                .load_pdf_from_byte_slice(pdf_bytes, None)
+                .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+            {
+                let mut page = doc
+                    .pages()
+                    .get(page_index as PdfPageIndex)
+                    .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+                for blk in &blocks {
+                    if opts.replace_background {
+                        let pad = 1.0_f32;
+                        let r = PdfRect::new_from_values(
+                            (blk.y_pt as f32) - pad,
+                            (blk.x_pt as f32) - pad,
+                            ((blk.y_pt + blk.height_pt) as f32) + pad,
+                            ((blk.x_pt + blk.width_pt) as f32) + pad,
+                        );
+                        let bg = PdfColor::new(blk.bg_rgb[0], blk.bg_rgb[1], blk.bg_rgb[2], 255);
+                        let _ = page.objects_mut().create_path_object_rect(r, None, None, Some(bg));
+                    }
+                    let tok = pick_builtin_pdfium_font(&mut doc, &blk.font_name);
+                    if let Ok(mut tobj) = page.objects_mut().create_text_object(
+                        PdfPoints::new(blk.x_pt as f32),
+                        PdfPoints::new((blk.y_pt + blk.height_pt * 0.14) as f32),
+                        &blk.text,
+                        tok,
+                        PdfPoints::new(blk.font_size_pt),
+                    ) {
+                        let _ = tobj.set_fill_color(PdfColor::new(
+                            blk.text_rgb[0],
+                            blk.text_rgb[1],
+                            blk.text_rgb[2],
+                            255,
+                        ));
+                    }
+                }
+                page.regenerate_content()
+                    .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+            }
+            doc.save_to_bytes()
+                .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))?
+        } else {
+            let mut doc = loaded_doc;
+            for blk in &blocks {
+                let spec = TextBoxSpec {
+                    x_pt: blk.x_pt,
+                    y_pt: blk.y_pt,
+                    width_pt: blk.width_pt.max(12.0),
+                    height_pt: blk.height_pt.max(10.0),
+                    text: blk.text.clone(),
+                    font_name: blk.font_name.clone(),
+                    font_size: blk.font_size_pt as f64,
+                    color_rgb: blk.text_rgb,
+                    bg_color_rgb: opts.replace_background.then_some(blk.bg_rgb),
+                    border_color_rgb: None,
+                    rotation_deg: 0.0,
+                    align: TextAlign::Left,
+                };
+                add_text_box(&mut doc, page_index, &spec)?;
+            }
+            pede_ef_core::ops::export::save_document_to_bytes(&mut doc)?
+        };
+
+        Ok((
+            new_bytes,
+            OcrPageReport {
+                page_index,
+                blocks,
+                full_text,
+                language_used: lang_used,
+            },
+        ))
+    }
+}

@@ -4,20 +4,32 @@ use crate::theme::ThemeManager;
 use eframe::egui;
 use pede_ef_core::ops::export::{save_document_to_bytes, ExportMode};
 use pede_ef_core::ops::fonts::PdfFontInfo;
+use pede_ef_core::ops::fs_props::{
+    format_unix_local, read_os_file_properties, OsFileProperties,
+};
 use pede_ef_core::ops::images::{add_image_to_page, ImagePlacement, PdfImageInfo};
 use pede_ef_core::ops::links::PdfLinkInfo;
-use pede_ef_core::ops::metadata::PdfMetadata;
-use pede_ef_core::ops::pages::PaperSize;
+use pede_ef_core::ops::metadata::{
+    detect_pdf_eof_revisions, read_catalog_attributes, read_metadata, PdfCatalogAttributes,
+    PdfMetadata, PdfRevisionVersion,
+};
+use pede_ef_core::ops::pages::{PaperSize, ResizeMode};
+use pede_ef_core::ops::sign::{
+    list_digital_signatures, read_catalog_signature_perms, CatalogSignaturePerms,
+    DigitalSignatureInfo,
+};
 use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec, TextRunInfo};
 use pede_ef_core::ops::vectors::PdfVectorObject;
+use pede_ef_core::ops::watermark::WatermarkAnchor;
 use pede_ef_core::{atomic_write, EditHistory, PdfDocumentHandle, SafeProject};
 use pede_ef_plugin_api::{discover_mods, LoadedMod, PanelId};
 use pede_ef_render::{
-    HybridRenderer, PageVisualLayout, RenderCache, RenderWorker, ShapeKind, VisualObjectKind,
-    VisualPageObject,
+    available_ocr_languages, HybridRenderer, OcrOptions, PageVisualLayout, RenderCache,
+    RenderWorker, ShapeKind, VisualObjectKind, VisualPageObject,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -48,6 +60,54 @@ impl ActiveTool {
             ActiveTool::Sign => "Sign",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaperUnit {
+    Mm,
+    Pt,
+    Cm,
+    In,
+}
+
+impl PaperUnit {
+    pub const ALL: [Self; 4] = [Self::Mm, Self::Pt, Self::Cm, Self::In];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperUnit::Mm => "mm",
+            PaperUnit::Pt => "pt",
+            PaperUnit::Cm => "cm",
+            PaperUnit::In => "in",
+        }
+    }
+
+    pub fn to_pt(self, val: f64) -> f64 {
+        match self {
+            PaperUnit::Pt => val,
+            PaperUnit::Mm => val * 72.0 / 25.4,
+            PaperUnit::Cm => val * 72.0 / 2.54,
+            PaperUnit::In => val * 72.0,
+        }
+    }
+
+    pub fn from_pt(self, pt: f64) -> f64 {
+        match self {
+            PaperUnit::Pt => pt,
+            PaperUnit::Mm => pt * 25.4 / 72.0,
+            PaperUnit::Cm => pt * 2.54 / 72.0,
+            PaperUnit::In => pt / 72.0,
+        }
+    }
+}
+
+pub struct OcrAsyncResult {
+    pub pages: Vec<usize>,
+    pub updated_bytes: Option<Vec<u8>>,
+    pub block_count: usize,
+    pub lang_used: String,
+    pub summary: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +206,8 @@ pub struct DocumentTabSnapshot {
     pub is_dirty: bool,
     pub lopdf_dirty_from_bytes: bool,
     pub page_revisions: HashMap<usize, u64>,
+    pub disk_file_size_bytes: Option<u64>,
+    pub ocr_last_summary: Option<String>,
 }
 
 pub struct TabSlot {
@@ -189,6 +251,19 @@ pub struct AppState {
     pub page_links: Vec<PdfLinkInfo>,
     pub doc_fonts: Vec<PdfFontInfo>,
     pub metadata: PdfMetadata,
+    pub disk_file_size_bytes: Option<u64>,
+    pub catalog_attrs: PdfCatalogAttributes,
+    pub digital_signatures: Vec<DigitalSignatureInfo>,
+    pub catalog_sig_perms: CatalogSignaturePerms,
+    pub os_file_props: OsFileProperties,
+    pub previous_versions: Vec<PdfRevisionVersion>,
+    pub filename_draft: String,
+    pub fs_created_draft: String,
+    pub fs_modified_draft: String,
+    pub fs_accessed_draft: String,
+    pub fs_readonly_draft: bool,
+    pub fs_hidden_draft: bool,
+    pub fs_archive_draft: bool,
     pub visual_layout: PageVisualLayout,
 
     // Selection & transform interaction state
@@ -241,6 +316,48 @@ pub struct AppState {
     pub target_paper: PaperSize,
     pub custom_paper_w: f64,
     pub custom_paper_h: f64,
+    pub custom_paper_unit: PaperUnit,
+    pub page_resize_mode: ResizeMode,
+    pub page_export_dpi: u32,
+    pub layers_hide_background: bool,
+    pub dragging_layer_obj_idx: Option<usize>,
+
+    // OCR state
+    pub ocr_languages: Vec<String>,
+    pub ocr_selected_lang: String,
+    pub ocr_dpi: u32,
+    pub ocr_replace_background: bool,
+    pub ocr_in_progress: bool,
+    pub ocr_last_summary: Option<String>,
+    pub ocr_rx: Option<Receiver<OcrAsyncResult>>,
+
+    // Watermark dialog state
+    pub show_watermark_modal: bool,
+    pub wm_is_image: bool,
+    pub wm_text: String,
+    pub wm_font: String,
+    pub wm_size_pt: f64,
+    pub wm_color_rgb: [u8; 3],
+    pub wm_image_bytes: Option<Vec<u8>>,
+    pub wm_image_name: String,
+    pub wm_image_width_pt: f64,
+    pub wm_scale: f32,
+    pub wm_angle_deg: f32,
+    pub wm_opacity: f32,
+    pub wm_tiled: bool,
+    pub wm_anchor: WatermarkAnchor,
+    pub wm_offset_x_pt: f64,
+    pub wm_offset_y_pt: f64,
+    pub wm_gap_x_pt: f64,
+    pub wm_gap_y_pt: f64,
+    pub wm_stagger: bool,
+    pub wm_margin_pt: f64,
+    pub wm_behind: bool,
+    pub wm_scope: u8,
+
+    // MCP Guide state
+    pub mcp_test_status: Option<String>,
+    pub mcp_filter: String,
 
     // Combine / Merge & Print dialogs
     pub show_merge_modal: bool,
@@ -277,6 +394,7 @@ impl AppState {
         let renderer = Arc::new(HybridRenderer::new());
         let render_worker = RenderWorker::spawn(Arc::clone(&renderer));
         let layout = WorkspaceLayout::load_or_default(&root.join("workspace_layout.json"));
+        let ocr_langs = vec!["Auto".to_string(), "en-US".to_string()];
 
         let pdfium_status = if renderer.is_pdfium_active() {
             format!("PDFium active ({})", renderer.pdfium_source().unwrap_or("ok"))
@@ -319,6 +437,19 @@ impl AppState {
             page_links: Vec::new(),
             doc_fonts: Vec::new(),
             metadata: PdfMetadata::default(),
+            disk_file_size_bytes: None,
+            catalog_attrs: PdfCatalogAttributes::default(),
+            digital_signatures: Vec::new(),
+            catalog_sig_perms: CatalogSignaturePerms::default(),
+            os_file_props: OsFileProperties::default(),
+            previous_versions: Vec::new(),
+            filename_draft: String::new(),
+            fs_created_draft: String::new(),
+            fs_modified_draft: String::new(),
+            fs_accessed_draft: String::new(),
+            fs_readonly_draft: false,
+            fs_hidden_draft: false,
+            fs_archive_draft: false,
             visual_layout: PageVisualLayout::default(),
             selected_image_idx: None,
             selected_vector_idx: None,
@@ -363,6 +494,42 @@ impl AppState {
             target_paper: PaperSize::A4,
             custom_paper_w: 595.28,
             custom_paper_h: 841.89,
+            custom_paper_unit: PaperUnit::Mm,
+            page_resize_mode: ResizeMode::Fit,
+            page_export_dpi: 300,
+            layers_hide_background: true,
+            dragging_layer_obj_idx: None,
+            ocr_languages: ocr_langs,
+            ocr_selected_lang: "Auto".into(),
+            ocr_dpi: 240,
+            ocr_replace_background: true,
+            ocr_in_progress: false,
+            ocr_last_summary: None,
+            ocr_rx: None,
+            show_watermark_modal: false,
+            wm_is_image: false,
+            wm_text: "CONFIDENTIAL".into(),
+            wm_font: "Helvetica-Bold".into(),
+            wm_size_pt: 44.0,
+            wm_color_rgb: [120, 128, 145],
+            wm_image_bytes: None,
+            wm_image_name: String::new(),
+            wm_image_width_pt: 180.0,
+            wm_scale: 1.0,
+            wm_angle_deg: 35.0,
+            wm_opacity: 0.25,
+            wm_tiled: true,
+            wm_anchor: WatermarkAnchor::Center,
+            wm_offset_x_pt: 0.0,
+            wm_offset_y_pt: 0.0,
+            wm_gap_x_pt: 220.0,
+            wm_gap_y_pt: 180.0,
+            wm_stagger: true,
+            wm_margin_pt: 36.0,
+            wm_behind: false,
+            wm_scope: 2,
+            mcp_test_status: None,
+            mcp_filter: String::new(),
             show_merge_modal: false,
             merge_entries: Vec::new(),
             show_print_modal: false,
@@ -481,6 +648,8 @@ impl AppState {
         self.is_dirty = s.is_dirty;
         self.lopdf_dirty_from_bytes = s.lopdf_dirty_from_bytes;
         self.page_revisions = s.page_revisions;
+        self.disk_file_size_bytes = s.disk_file_size_bytes;
+        self.ocr_last_summary = s.ocr_last_summary;
         self.core_inspection_dirty = true;
         self.fonts_dirty = true;
         self.last_page_texture = None;
@@ -505,6 +674,8 @@ impl AppState {
                 is_dirty: self.is_dirty,
                 lopdf_dirty_from_bytes: self.lopdf_dirty_from_bytes,
                 page_revisions: std::mem::take(&mut self.page_revisions),
+                disk_file_size_bytes: self.disk_file_size_bytes,
+                ocr_last_summary: self.ocr_last_summary.take(),
             });
         }
     }
@@ -523,6 +694,8 @@ impl AppState {
         self.core_inspection_dirty = false;
         self.fonts_dirty = false;
         self.page_revisions.clear();
+        self.disk_file_size_bytes = None;
+        self.ocr_last_summary = None;
         self.last_page_texture = None;
         self.rendered_page_dimensions.clear();
         self.clear_transient_selection();
@@ -640,6 +813,10 @@ impl AppState {
         }
         h.refresh_pages();
         self.handle = Some(h);
+        self.disk_file_size_bytes = self
+            .active_file_path()
+            .and_then(|p| std::fs::metadata(p).map(|m| m.len()).ok());
+        self.ocr_last_summary = None;
         self.history.clear();
         self.active_page = 0;
         self.selected_pages.clear();
@@ -649,6 +826,8 @@ impl AppState {
         self.core_inspection_dirty = true;
         self.fonts_dirty = true;
         self.page_revisions.clear();
+        self.disk_file_size_bytes = None;
+        self.ocr_last_summary = None;
         self.last_page_texture = None;
         self.rendered_page_dimensions.clear();
         self.clear_transient_selection();
@@ -714,7 +893,43 @@ impl AppState {
                 pede_ef_core::ops::text::list_page_text_runs(doc, p).unwrap_or_default();
             self.page_links =
                 pede_ef_core::ops::links::list_page_links(doc, p).unwrap_or_default();
-            self.metadata = pede_ef_core::ops::metadata::read_metadata(doc);
+            self.metadata = read_metadata(doc);
+            self.catalog_attrs = read_catalog_attributes(doc);
+            self.digital_signatures = list_digital_signatures(doc);
+            self.catalog_sig_perms = read_catalog_signature_perms(doc);
+            let disk_revs = self
+                .handle
+                .as_ref()
+                .map(|h| detect_pdf_eof_revisions(h.as_bytes()))
+                .unwrap_or_default();
+            let mem_revs = self
+                .cached_pdf_bytes
+                .as_ref()
+                .map(|b| detect_pdf_eof_revisions(b))
+                .unwrap_or_default();
+            self.previous_versions = if disk_revs.len() >= mem_revs.len() && !disk_revs.is_empty() {
+                disk_revs
+            } else {
+                mem_revs
+            };
+            if let Some(fp) = self.active_file_path() {
+                let props = read_os_file_properties(&fp);
+                self.filename_draft = fp
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.fs_created_draft = format_unix_local(props.created_unix_secs);
+                self.fs_modified_draft = format_unix_local(props.modified_unix_secs);
+                self.fs_accessed_draft = format_unix_local(props.accessed_unix_secs);
+                self.fs_readonly_draft = props.readonly;
+                self.fs_hidden_draft = props.hidden;
+                self.fs_archive_draft = props.archive;
+                self.os_file_props = props;
+                self.disk_file_size_bytes = std::fs::metadata(&fp).map(|m| m.len()).ok();
+            } else {
+                self.os_file_props = OsFileProperties::default();
+                self.filename_draft.clear();
+            }
             self.core_inspection_dirty = false;
         }
         if need_fonts && self.fonts_dirty {
@@ -761,8 +976,10 @@ impl AppState {
                     }
                 }
                 self.cached_pdf_bytes = Some(Arc::new(bytes));
+                self.disk_file_size_bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
                 self.is_dirty = false;
                 self.lopdf_dirty_from_bytes = false;
+                self.core_inspection_dirty = true;
                 self.log(format!("Saved changes to {}", path.display()));
             }
             Err(e) => {
@@ -809,6 +1026,7 @@ impl AppState {
                     }
                 }
                 self.cached_pdf_bytes = Some(Arc::new(bytes));
+                self.disk_file_size_bytes = std::fs::metadata(dest_path).map(|m| m.len()).ok();
                 let title = dest_path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -816,6 +1034,7 @@ impl AppState {
                 self.sync_tab_title_from_path(title);
                 self.is_dirty = false;
                 self.lopdf_dirty_from_bytes = false;
+                self.core_inspection_dirty = true;
                 self.log(format!(
                     "Saved new copy & switched active document to {}",
                     dest_path.display()
@@ -1518,5 +1737,214 @@ impl AppState {
                 self.render_cache.insert_tile(output.key, output.frame);
             }
         }
+    }
+
+    pub fn potential_file_size_bytes(&self) -> Option<u64> {
+        self.cached_pdf_bytes
+            .as_ref()
+            .map(|b| b.len() as u64)
+            .or_else(|| self.handle.as_ref().map(|h| h.file_size() as u64))
+    }
+
+    pub fn raw_revision_source_bytes(&self) -> Option<Vec<u8>> {
+        self.handle
+            .as_ref()
+            .map(|h| h.as_bytes().to_vec())
+            .or_else(|| self.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()))
+    }
+
+    pub fn refresh_ocr_languages(&mut self) {
+        let detected = available_ocr_languages();
+        for l in detected {
+            if !self.ocr_languages.contains(&l) {
+                self.ocr_languages.push(l);
+            }
+        }
+        self.log(format!(
+            "Detected OCR languages: {}",
+            self.ocr_languages.join(", ")
+        ));
+    }
+
+    pub fn rename_active_file(&mut self, new_name: &str) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(old_path) = self.active_file_path() else {
+            self.sync_tab_title_from_path(trimmed.to_string());
+            self.filename_draft = trimmed.to_string();
+            return;
+        };
+        let Some(parent) = old_path.parent() else {
+            return;
+        };
+        let new_path = parent.join(trimmed);
+        if new_path == old_path {
+            return;
+        }
+        let backup_bytes = self.latest_pdf_bytes();
+        // Release Windows mmap read handle before renaming
+        self.handle = None;
+        match std::fs::rename(&old_path, &new_path) {
+            Ok(()) => {
+                match PdfDocumentHandle::open_mmap(&new_path) {
+                    Ok(mut h) => {
+                        let _ = h.ensure_loaded_doc();
+                        h.refresh_pages();
+                        self.handle = Some(h);
+                    }
+                    Err(_) => {
+                        if let Some(bytes) = backup_bytes {
+                            if let Ok(mut h) = PdfDocumentHandle::from_bytes(bytes, Some(new_path.clone())) {
+                                let _ = h.ensure_loaded_doc();
+                                h.refresh_pages();
+                                self.handle = Some(h);
+                            }
+                        }
+                    }
+                }
+                self.disk_file_size_bytes = std::fs::metadata(&new_path).map(|m| m.len()).ok();
+                self.sync_tab_title_from_path(trimmed.to_string());
+                self.filename_draft = trimmed.to_string();
+                self.core_inspection_dirty = true;
+                self.log(format!("Renamed file to {}", new_path.display()));
+            }
+            Err(e) => {
+                if let Some(bytes) = backup_bytes {
+                    if let Ok(mut h) = PdfDocumentHandle::from_bytes(bytes, Some(old_path)) {
+                        let _ = h.ensure_loaded_doc();
+                        h.refresh_pages();
+                        self.handle = Some(h);
+                    }
+                }
+                self.log(format!("Rename failed: {e}"));
+            }
+        }
+    }
+
+    pub fn start_ocr_scan(&mut self, pages: Vec<usize>, crop_rect_pt: Option<[f64; 4]>) {
+        if self.ocr_in_progress || pages.is_empty() {
+            return;
+        }
+        let Some(start_bytes) = self.latest_pdf_bytes() else {
+            return;
+        };
+        self.ensure_panel_inspection_synced(true);
+        let hint_fonts: Vec<String> = self.doc_fonts.iter().map(|f| f.clean_name.clone()).collect();
+        let renderer = Arc::clone(&self.renderer);
+        let lang = if self.ocr_selected_lang.eq_ignore_ascii_case("Auto") {
+            None
+        } else {
+            Some(self.ocr_selected_lang.clone())
+        };
+        let opts = OcrOptions {
+            language: lang,
+            dpi: self.ocr_dpi,
+            replace_background: self.ocr_replace_background,
+            crop_rect_pt,
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ocr_rx = Some(rx);
+        self.ocr_in_progress = true;
+        self.log(format!("Starting OCR scan on {} page(s)...", pages.len()));
+
+        std::thread::spawn(move || {
+            let mut cur_bytes = start_bytes;
+            let mut total_blocks = 0usize;
+            let mut lang_used = String::new();
+            for &pi in &pages {
+                let mut page_opts = opts.clone();
+                if pages.len() > 1 {
+                    page_opts.crop_rect_pt = None;
+                }
+                match renderer.ocr_scan_and_apply(&cur_bytes, pi, &page_opts, &hint_fonts) {
+                    Ok((next_bytes, rep)) => {
+                        total_blocks += rep.blocks.len();
+                        lang_used = rep.language_used;
+                        if !rep.blocks.is_empty() {
+                            cur_bytes = next_bytes;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(OcrAsyncResult {
+                            pages,
+                            updated_bytes: None,
+                            block_count: total_blocks,
+                            lang_used,
+                            summary: format!("OCR failed on page {}: {e}", pi + 1),
+                            error: Some(e.to_string()),
+                        });
+                        return;
+                    }
+                }
+            }
+            let summary = if total_blocks == 0 {
+                format!("OCR finished ({}): no readable text found.", lang_used)
+            } else {
+                format!(
+                    "OCR arranged {} editable text block(s) across {} page(s) [lang: {}]",
+                    total_blocks,
+                    pages.len(),
+                    lang_used
+                )
+            };
+            let _ = tx.send(OcrAsyncResult {
+                pages,
+                updated_bytes: (total_blocks > 0).then_some(cur_bytes),
+                block_count: total_blocks,
+                lang_used,
+                summary,
+                error: None,
+            });
+        });
+    }
+
+    pub fn poll_ocr_worker(&mut self) {
+        let Some(rx) = &self.ocr_rx else {
+            return;
+        };
+        let Ok(res) = rx.try_recv() else {
+            return;
+        };
+        self.ocr_rx = None;
+        self.ocr_in_progress = false;
+        self.ocr_last_summary = Some(res.summary.clone());
+        if let Some(err) = res.error {
+            self.log(format!("OCR error: {err}"));
+            return;
+        }
+        if let Some(new_bytes) = res.updated_bytes {
+            let is_multi_page = res.pages.len() > 1;
+            let page_count_before = self.page_count();
+            self.apply_pdfium_mutation(res.summary.clone(), new_bytes);
+            if is_multi_page {
+                // Ensure thumbnails across all scanned pages refresh cleanly
+                for p in 0..page_count_before {
+                    self.page_revisions.insert(p, self.doc_revision);
+                }
+                self.thumb_textures.clear();
+            }
+            self.active_tool = ActiveTool::Select;
+        } else {
+            self.log(res.summary);
+        }
+    }
+}
+
+pub fn format_byte_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
 }

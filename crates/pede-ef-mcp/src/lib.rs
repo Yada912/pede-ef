@@ -15,7 +15,9 @@ use pede_ef_core::ops::pages::{
 use pede_ef_core::ops::sign::{add_signature, SignatureAppearance, SignatureOptions};
 use pede_ef_core::ops::text::{add_text_box, edit_text_run, list_page_text_runs, TextAlign, TextBoxSpec};
 use pede_ef_core::ops::vectors::{export_page_vector_by_index_to_svg, list_page_vectors};
+use pede_ef_core::ops::watermark::{apply_watermark, WatermarkAnchor, WatermarkSource, WatermarkSpec, WatermarkTiling};
 use pede_ef_core::{atomic_write, PdfDocumentHandle, SafeProject};
+use pede_ef_render::{HybridRenderer, LayerOrderOp, OcrOptions, PageImageFormat};
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
@@ -364,6 +366,72 @@ pub struct SaveProjectReq {
 pub struct LoadProjectReq {
     pub project_dir: String,
     pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OcrPageReq {
+    pub target: String,
+    pub page_index: usize,
+    pub language: Option<String>,
+    pub dpi: Option<u32>,
+    /// Cover original raster behind arranged editable text boxes (default true).
+    pub replace_background: Option<bool>,
+    /// Apply recognized editable text blocks back into the PDF / output_path (default true).
+    pub apply_to_pdf: Option<bool>,
+    pub crop_rect_pt: Option<[f64; 4]>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddWatermarkReq {
+    pub target: String,
+    /// Optional 0-based page indices; omit or pass empty array to apply to all pages.
+    pub pages: Option<Vec<usize>>,
+    /// Text watermark string (provide either `text` or `image_path`).
+    pub text: Option<String>,
+    pub font_name: Option<String>,
+    pub font_size_pt: Option<f64>,
+    pub color_rgb: Option<[u8; 3]>,
+    /// Image file path for image watermark.
+    pub image_path: Option<String>,
+    pub image_width_pt: Option<f64>,
+    pub scale: Option<f64>,
+    pub angle_deg: Option<f64>,
+    pub opacity: Option<f64>,
+    /// "grid" (tiled across page) or "single" (default: "grid").
+    pub tiling_mode: Option<String>,
+    /// Anchor when tiling_mode == "single": center, top_left, top_right, bottom_left, bottom_right.
+    pub anchor: Option<String>,
+    pub offset_x_pt: Option<f64>,
+    pub offset_y_pt: Option<f64>,
+    pub gap_x_pt: Option<f64>,
+    pub gap_y_pt: Option<f64>,
+    pub stagger_rows: Option<bool>,
+    pub margin_pt: Option<f64>,
+    pub behind_content: Option<bool>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReorderLayersReq {
+    pub target: String,
+    pub page_index: usize,
+    /// Visual object indices to move (0 = backmost, len-1 = frontmost).
+    pub object_indices: Vec<usize>,
+    /// "bring_to_front", "send_to_back", "bring_forward", "send_backward", or "move_to_index".
+    pub operation: String,
+    pub target_index: Option<usize>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportPageImageReq {
+    pub target: String,
+    pub page_index: usize,
+    pub output_path: String,
+    /// "png", "jpg", "webp", "bmp", "tiff", "ico", "tga" (inferred from output_path extension if omitted).
+    pub format: Option<String>,
+    pub dpi: Option<u32>,
 }
 
 #[tool_router]
@@ -868,11 +936,183 @@ impl PedeEfMcpServer {
         self.sessions.write().await.insert(sid.clone(), handle);
         ok_json(&serde_json::json!({ "session_id": sid, "summary": summary, "manifest": proj.manifest }))
     }
+
+    #[tool(description = "Run OCR on a PDF page, arrange recognized words into clean text blocks using matched fonts, and optionally embed them as editable text objects")]
+    pub async fn pdf_ocr_page(&self, Parameters(req): Parameters<OcrPageReq>) -> Result<String, String> {
+        let bytes = self
+            .with_doc_mut(&req.target, |h| {
+                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+                save_document_to_bytes(doc).map_err(|e| e.to_string())
+            })
+            .await?;
+
+        let existing_fonts = PdfDocumentHandle::from_bytes(bytes.clone(), None)
+            .ok()
+            .and_then(|mut h| {
+                let doc = h.ensure_loaded_doc().ok()?;
+                let list = inspect_fonts(doc, Some(req.page_index)).ok()?;
+                Some(list.into_iter().map(|f| f.clean_name).collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+
+        let renderer = HybridRenderer::new();
+        let opts = OcrOptions {
+            language: req.language,
+            dpi: req.dpi.unwrap_or(240),
+            replace_background: req.replace_background.unwrap_or(true),
+            crop_rect_pt: req.crop_rect_pt,
+        };
+        let (new_bytes, report) = renderer
+            .ocr_scan_and_apply(&bytes, req.page_index, &opts, &existing_fonts)
+            .map_err(|e| e.to_string())?;
+
+        if req.apply_to_pdf.unwrap_or(true) && !report.blocks.is_empty() {
+            if let Some(out) = &req.output_path {
+                atomic_write(Path::new(out), &new_bytes).map_err(|e| e.to_string())?;
+            }
+            let mut sessions = self.sessions.write().await;
+            if sessions.contains_key(&req.target) {
+                let orig = sessions.get(&req.target).and_then(|h| h.path().map(|p| p.to_path_buf()));
+                if let Ok(mut updated) = PdfDocumentHandle::from_bytes(new_bytes, orig) {
+                    let _ = updated.ensure_loaded_doc();
+                    updated.refresh_pages();
+                    sessions.insert(req.target.clone(), updated);
+                }
+            }
+        }
+        ok_json(&report)
+    }
+
+    #[tool(description = "Apply a customizable text or image watermark (scale, angle, opacity, single anchor or staggered/grid tiling, foreground or behind content)")]
+    pub async fn pdf_add_watermark(&self, Parameters(req): Parameters<AddWatermarkReq>) -> Result<String, String> {
+        self.with_doc_and_save(&req.target, req.output_path.as_deref(), |h| {
+            let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+            let total = pede_ef_core::ops::page_ids(doc).len();
+            let pages: Vec<usize> = match &req.pages {
+                Some(p) if !p.is_empty() => p.iter().copied().filter(|&i| i < total).collect(),
+                _ => (0..total).collect(),
+            };
+            let source = if let Some(img_path) = &req.image_path {
+                let bytes = std::fs::read(img_path).map_err(|e| e.to_string())?;
+                WatermarkSource::Image {
+                    image_bytes: bytes,
+                    base_width_pt: req.image_width_pt.unwrap_or(180.0),
+                }
+            } else {
+                WatermarkSource::Text {
+                    text: req.text.unwrap_or_else(|| "CONFIDENTIAL".into()),
+                    font_name: req.font_name.unwrap_or_else(|| "Helvetica-Bold".into()),
+                    font_size_pt: req.font_size_pt.unwrap_or(44.0),
+                    color_rgb: req.color_rgb.unwrap_or([120, 128, 145]),
+                }
+            };
+            let tiling = match req.tiling_mode.as_deref().unwrap_or("grid").to_ascii_lowercase().as_str() {
+                "single" => {
+                    let anchor = match req.anchor.as_deref().unwrap_or("center").to_ascii_lowercase().as_str() {
+                        "top_left" | "tl" => WatermarkAnchor::TopLeft,
+                        "top_right" | "tr" => WatermarkAnchor::TopRight,
+                        "bottom_left" | "bl" => WatermarkAnchor::BottomLeft,
+                        "bottom_right" | "br" => WatermarkAnchor::BottomRight,
+                        _ => WatermarkAnchor::Center,
+                    };
+                    WatermarkTiling::Single {
+                        anchor,
+                        offset_x_pt: req.offset_x_pt.unwrap_or(0.0),
+                        offset_y_pt: req.offset_y_pt.unwrap_or(0.0),
+                    }
+                }
+                _ => WatermarkTiling::Grid {
+                    gap_x_pt: req.gap_x_pt.unwrap_or(220.0),
+                    gap_y_pt: req.gap_y_pt.unwrap_or(180.0),
+                    stagger_rows: req.stagger_rows.unwrap_or(true),
+                    margin_pt: req.margin_pt.unwrap_or(36.0),
+                },
+            };
+            let spec = WatermarkSpec {
+                source,
+                scale: req.scale.unwrap_or(1.0),
+                angle_deg: req.angle_deg.unwrap_or(35.0),
+                opacity: req.opacity.unwrap_or(0.25),
+                tiling,
+                behind_content: req.behind_content.unwrap_or(false),
+            };
+            let count = apply_watermark(doc, &pages, &spec).map_err(|e| e.to_string())?;
+            h.refresh_pages();
+            ok_json(&serde_json::json!({ "watermarked_pages": count }))
+        })
+        .await
+    }
+
+    #[tool(description = "Reorder visual object Z-order layers on a PDF page (bring_to_front, send_to_back, bring_forward, send_backward, move_to_index)")]
+    pub async fn pdf_reorder_layers(&self, Parameters(req): Parameters<ReorderLayersReq>) -> Result<String, String> {
+        let bytes = self
+            .with_doc_mut(&req.target, |h| {
+                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+                save_document_to_bytes(doc).map_err(|e| e.to_string())
+            })
+            .await?;
+        let op = match req.operation.to_ascii_lowercase().as_str() {
+            "bring_to_front" | "front" => LayerOrderOp::BringToFront,
+            "send_to_back" | "back" => LayerOrderOp::SendToBack,
+            "bring_forward" | "forward" => LayerOrderOp::BringForward,
+            "send_backward" | "backward" => LayerOrderOp::SendBackward,
+            "move_to_index" => LayerOrderOp::MoveToIndex(req.target_index.unwrap_or(0)),
+            other => return Err(format!("Unknown layer operation '{other}'")),
+        };
+        let renderer = HybridRenderer::new();
+        let (new_bytes, updated_indices) = renderer
+            .apply_layer_order(&bytes, req.page_index, &req.object_indices, op)
+            .map_err(|e| e.to_string())?;
+        if let Some(out) = &req.output_path {
+            atomic_write(Path::new(out), &new_bytes).map_err(|e| e.to_string())?;
+        }
+        let mut sessions = self.sessions.write().await;
+        if sessions.contains_key(&req.target) {
+            let orig = sessions.get(&req.target).and_then(|h| h.path().map(|p| p.to_path_buf()));
+            if let Ok(mut updated) = PdfDocumentHandle::from_bytes(new_bytes, orig) {
+                let _ = updated.ensure_loaded_doc();
+                updated.refresh_pages();
+                sessions.insert(req.target.clone(), updated);
+            }
+        }
+        ok_json(&serde_json::json!({ "updated_layer_indices": updated_indices }))
+    }
+
+    #[tool(description = "Export any PDF page as an image file (png, jpg, webp, bmp, tiff, ico, tga) at custom DPI")]
+    pub async fn pdf_export_page_image(&self, Parameters(req): Parameters<ExportPageImageReq>) -> Result<String, String> {
+        let fmt = if let Some(f) = &req.format {
+            PageImageFormat::from_extension(f)
+                .ok_or_else(|| format!("Unsupported image format '{f}'"))?
+        } else {
+            let ext = Path::new(&req.output_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png");
+            PageImageFormat::from_extension(ext).unwrap_or(PageImageFormat::Png)
+        };
+        let dpi = req.dpi.unwrap_or(300);
+        let bytes = self
+            .with_doc_mut(&req.target, |h| {
+                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+                save_document_to_bytes(doc).map_err(|e| e.to_string())
+            })
+            .await?;
+        let renderer = HybridRenderer::new();
+        let written = renderer
+            .export_page_as_image_file(&bytes, req.page_index, dpi, fmt, Path::new(&req.output_path))
+            .map_err(|e| e.to_string())?;
+        ok_json(&serde_json::json!({
+            "output_path": req.output_path,
+            "format": fmt.extension(),
+            "dpi": dpi,
+            "bytes_written": written
+        }))
+    }
 }
 
 #[tool_handler(
     name = "pede-ef",
-    version = "0.1.0",
+    version = "0.2.0",
     instructions = "pede-ef high-performance Rust PDF manipulator MCP server. Use pdf_open for gigabyte-scale multi-step edits, or pass file paths directly."
 )]
 impl ServerHandler for PedeEfMcpServer {}

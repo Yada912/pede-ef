@@ -2,8 +2,8 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream};
 use pede_ef_core::ops::export::save_document_to_bytes;
 use pede_ef_mcp::{
-    AddTextBoxReq, ExportReq, FontInspectReq, GenerateFontSetReq, OpenPdfReq, PedeEfMcpServer,
-    SetMetadataReq, TargetReq,
+    AddTextBoxReq, AddWatermarkReq, ExportPageImageReq, ExportReq, FontInspectReq,
+    GenerateFontSetReq, OpenPdfReq, PedeEfMcpServer, SetMetadataReq, TargetReq,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
@@ -75,11 +75,19 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
 
     let server = PedeEfMcpServer::new();
     let tools = server.tool_router.list_all();
-    assert!(tools.len() >= 25, "expected comprehensive MCP toolset, got {}", tools.len());
-    assert!(
-        tools.iter().any(|t| t.name == "pdf_extract_font"),
-        "expected pdf_extract_font MCP tool to be registered"
-    );
+    assert_eq!(tools.len(), 37, "expected 37 MCP tools in v0.2.0, got {}", tools.len());
+    for required in [
+        "pdf_extract_font",
+        "pdf_ocr_page",
+        "pdf_add_watermark",
+        "pdf_reorder_layers",
+        "pdf_export_page_image",
+    ] {
+        assert!(
+            tools.iter().any(|t| t.name == required),
+            "expected {required} MCP tool to be registered"
+        );
+    }
 
     let p_str = pdf_path.to_string_lossy().into_owned();
     let open_res = server
@@ -164,6 +172,50 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
         .unwrap();
     assert!(exp_res.contains("OriginalContextIncremental"));
     assert!(out_pdf.is_file());
+
+    // Add customizable watermark via MCP tool
+    let wm_res = server
+        .pdf_add_watermark(Parameters(AddWatermarkReq {
+            target: "doc1".into(),
+            pages: Some(vec![0]),
+            text: Some("DRAFT".into()),
+            font_name: None,
+            font_size_pt: Some(40.0),
+            color_rgb: Some([120, 120, 140]),
+            image_path: None,
+            image_width_pt: None,
+            scale: Some(1.0),
+            angle_deg: Some(30.0),
+            opacity: Some(0.25),
+            tiling_mode: Some("grid".into()),
+            anchor: None,
+            offset_x_pt: None,
+            offset_y_pt: None,
+            gap_x_pt: Some(220.0),
+            gap_y_pt: Some(180.0),
+            stagger_rows: Some(true),
+            margin_pt: Some(36.0),
+            behind_content: Some(true),
+            output_path: None,
+        }))
+        .await
+        .unwrap();
+    assert!(wm_res.contains("\"watermarked_pages\": 1"));
+
+    // Export page 0 as WebP image via MCP tool
+    let out_webp = dir.join("page0.webp");
+    let img_res = server
+        .pdf_export_page_image(Parameters(ExportPageImageReq {
+            target: "doc1".into(),
+            page_index: 0,
+            output_path: out_webp.to_string_lossy().into_owned(),
+            format: Some("webp".into()),
+            dpi: Some(96),
+        }))
+        .await
+        .unwrap();
+    assert!(img_res.contains("\"format\": \"webp\""));
+    assert!(out_webp.is_file());
 
     let _ = fs::remove_dir_all(&dir);
 }

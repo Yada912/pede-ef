@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 pub enum PanelId {
     Toolbar,
     Pages,
+    Layers,
     Canvas,
     Inspector,
     Objects,
@@ -15,6 +16,7 @@ pub enum PanelId {
     Clipboard,
     History,
     Console,
+    Mcp,
     Settings,
 }
 
@@ -23,6 +25,7 @@ impl PanelId {
         match self {
             PanelId::Toolbar => "Tools",
             PanelId::Pages => "Pages",
+            PanelId::Layers => "Layers",
             PanelId::Canvas => "Document",
             PanelId::Inspector => "Inspector",
             PanelId::Objects => "Objects",
@@ -33,6 +36,7 @@ impl PanelId {
             PanelId::Clipboard => "Clipboard",
             PanelId::History => "History",
             PanelId::Console => "Console & MCP",
+            PanelId::Mcp => "MCP Guide",
             PanelId::Settings => "Preferences",
         }
     }
@@ -41,6 +45,7 @@ impl PanelId {
         &[
             PanelId::Toolbar,
             PanelId::Pages,
+            PanelId::Layers,
             PanelId::Canvas,
             PanelId::Inspector,
             PanelId::Objects,
@@ -51,6 +56,7 @@ impl PanelId {
             PanelId::Clipboard,
             PanelId::History,
             PanelId::Console,
+            PanelId::Mcp,
             PanelId::Settings,
         ]
     }

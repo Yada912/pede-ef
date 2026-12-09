@@ -4,7 +4,7 @@ use crate::layout::{show_dock_area, WorkspaceLayout};
 use crate::panels::pages::show_merge_modal;
 use crate::panels::render_panel_contents;
 use crate::print::show_print_modal;
-use crate::state::{AppState, MergeEntry, MergeEntrySource};
+use crate::state::{format_byte_size, AppState, MergeEntry, MergeEntrySource};
 use crate::theme::to_color32;
 use crate::widgets::draw_drop_overlay;
 use eframe::egui;
@@ -129,6 +129,40 @@ impl PedeEfApp {
                         }
                     });
 
+                    ui.menu_button("Tools & MCP", |ui| {
+                        let has_doc = self.state.handle.is_some();
+                        if ui
+                            .add_enabled(
+                                has_doc && !self.state.ocr_in_progress,
+                                egui::Button::new("OCR Scan Current Page"),
+                            )
+                            .clicked()
+                        {
+                            self.state.start_ocr_scan(vec![self.state.active_page], None);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(has_doc, egui::Button::new("Add Customizable Watermark..."))
+                            .clicked()
+                        {
+                            self.state.show_watermark_modal = true;
+                            ui.close();
+                        }
+                        if ui.button("Layers Panel").clicked() {
+                            self.state.focus_panel(PanelId::Layers);
+                            ui.close();
+                        }
+                        if ui.button("Metadata, Signatures & Versions").clicked() {
+                            self.state.focus_panel(PanelId::Metadata);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("MCP Server Setup & Guide...").clicked() {
+                            self.state.focus_panel(PanelId::Mcp);
+                            ui.close();
+                        }
+                    });
+
                     ui.menu_button("View / Panels", |ui| {
                         for &panel in PanelId::all_dockable() {
                             if panel == PanelId::Canvas {
@@ -190,10 +224,43 @@ impl PedeEfApp {
                     } else {
                         "Renderer: Wireframe"
                     });
+                    if self.state.handle.is_some() {
+                        ui.separator();
+                        let pot = self.state.potential_file_size_bytes();
+                        let size_lbl = match (self.state.disk_file_size_bytes, pot) {
+                            (Some(cur), Some(p)) => {
+                                let diff = p as i64 - cur as i64;
+                                let delta = if diff > 0 {
+                                    format!("+{}", format_byte_size(diff as u64))
+                                } else if diff < 0 {
+                                    format!("-{}", format_byte_size((-diff) as u64))
+                                } else {
+                                    "±0 B".into()
+                                };
+                                format!(
+                                    "Size: {} -> Potential: {} ({delta})",
+                                    format_byte_size(cur),
+                                    format_byte_size(p)
+                                )
+                            }
+                            (Some(cur), None) => format!("Size: {}", format_byte_size(cur)),
+                            (None, Some(p)) => format!("Potential Size: {}", format_byte_size(p)),
+                            (None, None) => "Size: 0 B".into(),
+                        };
+                        ui.small(size_lbl)
+                            .on_hover_text("Current file size on disk vs. potential size after your pending edits");
+                    }
+                    if self.state.ocr_in_progress {
+                        ui.separator();
+                        ui.colored_label(
+                            to_color32(&self.state.theme.active.colors.accent),
+                            "OCR scanning...",
+                        );
+                    }
                     ui.separator();
                     ui.small(&self.state.status_message);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small("v0.1.0");
+                        ui.small("v0.2.0");
                         show_small_logotype(ui, &self.state.theme.active, 13.0)
                             .on_hover_text("pede-ef - pdf editor");
                     });
@@ -643,6 +710,7 @@ impl eframe::App for PedeEfApp {
         self.state.theme.poll_hot_reload();
         self.state.theme.apply_to_egui(&ctx);
         self.state.poll_render_worker(&ctx);
+        self.state.poll_ocr_worker();
 
         // Route dropped files cleanly to the hovered surface / modal
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -697,6 +765,7 @@ impl eframe::App for PedeEfApp {
 
         show_merge_modal(&ctx, &mut self.state);
         show_print_modal(&ctx, &mut self.state);
+        crate::watermark::show_watermark_modal(&ctx, &mut self.state);
         self.show_save_modal(&ctx);
 
         // Floating lightweight drag ghost badge when dragging a Tab, Clipboard item, or Page card
@@ -740,11 +809,18 @@ impl eframe::App for PedeEfApp {
                 self.state.dragging_tab_id = None;
                 self.state.dragging_clipboard_id = None;
                 self.state.dragging_page_idx = None;
+                self.state.dragging_layer_obj_idx = None;
             }
+        } else if self.state.dragging_layer_obj_idx.is_some()
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            self.state.dragging_layer_obj_idx = None;
         }
 
-        if self.state.handle.is_some()
-            && (self.state.render_worker.has_pending() || self.state.last_zoom_change_time.is_some())
+        if self.state.ocr_in_progress
+            || (self.state.handle.is_some()
+                && (self.state.render_worker.has_pending()
+                    || self.state.last_zoom_change_time.is_some()))
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(24));
         }

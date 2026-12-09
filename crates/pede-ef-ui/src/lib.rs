@@ -7,6 +7,7 @@ pub mod panels;
 pub mod print;
 pub mod state;
 pub mod theme;
+pub mod watermark;
 pub mod widgets;
 
 use app::PedeEfApp;

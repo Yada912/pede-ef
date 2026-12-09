@@ -350,3 +350,104 @@ fn shapes_group_style_transforms_and_cross_doc_paste() {
     assert!(gray.width > 100 && gray.height > 100);
     assert!(gray.rgba.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2]));
 }
+
+#[test]
+fn layer_reordering_all_image_exports_and_ocr_arrangement() {
+    use pede_ef_render::{
+        arrange_and_style_ocr_blocks, compute_layer_permutation, CachedFrame, LayerOrderOp,
+        OcrWordBox, PageImageFormat, RawOcrLine,
+    };
+
+    // 1. Layer permutation math + live PDFium object Z-order reordering
+    let (ord, new_sel) = compute_layer_permutation(4, &[1], LayerOrderOp::BringToFront);
+    assert_eq!(ord, vec![0, 2, 3, 1]);
+    assert_eq!(new_sel, vec![3]);
+    let (ord_b, sel_b) = compute_layer_permutation(4, &[3], LayerOrderOp::SendBackward);
+    assert_eq!(ord_b, vec![0, 1, 3, 2]);
+    assert_eq!(sel_b, vec![2]);
+
+    let pdf = make_text_and_path_pdf();
+    let renderer = HybridRenderer::new();
+    let layout = renderer.inspect_page_visual_objects(&pdf, 0).unwrap();
+    assert!(layout.objects.len() >= 2);
+    let bottom_idx = layout.objects[0].object_index;
+    let bottom_kind = layout.objects[0].kind;
+    let (reordered_pdf, moved_sel) = renderer
+        .apply_layer_order(&pdf, 0, &[bottom_idx], LayerOrderOp::BringToFront)
+        .unwrap();
+    assert_eq!(moved_sel.len(), 1);
+    let after_layout = renderer
+        .inspect_page_visual_objects(&reordered_pdf, 0)
+        .unwrap();
+    let front_obj = after_layout
+        .objects
+        .iter()
+        .find(|o| o.object_index == moved_sel[0])
+        .unwrap();
+    assert_eq!(front_obj.kind, bottom_kind);
+
+    // 2. Page-to-Image exports across all 7 supported formats
+    for &fmt in PageImageFormat::all() {
+        let img_bytes = renderer
+            .export_page_as_image_bytes(&reordered_pdf, 0, 72, fmt)
+            .unwrap();
+        assert!(
+            !img_bytes.is_empty(),
+            "Expected non-empty exported bytes for {:?}",
+            fmt
+        );
+        let img_fmt = match fmt {
+            PageImageFormat::Png => image::ImageFormat::Png,
+            PageImageFormat::Jpeg => image::ImageFormat::Jpeg,
+            PageImageFormat::WebP => image::ImageFormat::WebP,
+            PageImageFormat::Bmp => image::ImageFormat::Bmp,
+            PageImageFormat::Tiff => image::ImageFormat::Tiff,
+            PageImageFormat::Ico => image::ImageFormat::Ico,
+            PageImageFormat::Tga => image::ImageFormat::Tga,
+        };
+        let decoded = image::load_from_memory_with_format(&img_bytes, img_fmt).unwrap();
+        assert!(decoded.width() > 50 && decoded.height() > 50);
+    }
+
+    // 3. OCR block column splitting, color sampling, and font matching
+    let frame = CachedFrame {
+        width: 800,
+        height: 1000,
+        rgba: vec![255; 800 * 1000 * 4],
+        used_pdfium: false,
+    };
+    let raw_lines = vec![RawOcrLine {
+        words: vec![
+            OcrWordBox { text: "Left".into(), x_px: 60.0, y_px: 100.0, w_px: 45.0, h_px: 20.0 },
+            OcrWordBox { text: "Col".into(), x_px: 112.0, y_px: 100.0, w_px: 35.0, h_px: 20.0 },
+            // Wide horizontal gap -> separate column block
+            OcrWordBox { text: "Right".into(), x_px: 460.0, y_px: 100.0, w_px: 55.0, h_px: 20.0 },
+            OcrWordBox { text: "Col".into(), x_px: 522.0, y_px: 100.0, w_px: 35.0, h_px: 20.0 },
+        ],
+    }];
+    let blocks = arrange_and_style_ocr_blocks(
+        &raw_lines,
+        &frame,
+        612.0,
+        792.0,
+        (0.0, 0.0),
+        &["TimesNewRoman".into()],
+    );
+    assert_eq!(blocks.len(), 2, "Wide column gap should split into 2 blocks");
+    assert_eq!(blocks[0].text, "Left Col");
+    assert_eq!(blocks[1].text, "Right Col");
+    assert!(
+        blocks[0].font_name.contains("Times"),
+        "expected Times font match, got {}",
+        blocks[0].font_name
+    );
+    let mono_blocks = arrange_and_style_ocr_blocks(
+        &raw_lines,
+        &frame,
+        612.0,
+        792.0,
+        (0.0, 0.0),
+        &["CourierNew".into()],
+    );
+    assert!(mono_blocks[0].font_name.contains("Courier"));
+}

@@ -38,6 +38,9 @@ pub fn show_console_panel(ui: &mut egui::Ui, state: &mut AppState) {
             .to_string();
             copy_text_to_clipboard(state, &snippet, "MCP JSON config");
         }
+        if ui.small_button("Open MCP Guide").clicked() {
+            state.focus_panel(pede_ef_plugin_api::PanelId::Mcp);
+        }
     });
     ui.separator();
     egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
@@ -200,7 +203,7 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
             show_full_logo(ui, &state.theme.active, 32.0)
                 .on_hover_text("pede-ef - pdf editor");
             ui.add_space(4.0);
-            ui.small("pede-ef - pdf editor · High-Performance Rust PDF Studio · v0.1.0");
+            ui.small("pede-ef - pdf editor · High-Performance Rust PDF Studio · v0.2.0");
         });
         ui.add_space(6.0);
     });
