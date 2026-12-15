@@ -44,10 +44,10 @@ pub enum NUpOrder {
 impl NUpOrder {
     pub fn label(self) -> &'static str {
         match self {
-            NUpOrder::LeftToRightTopToBottom => "Left → Right, Top → Bottom",
-            NUpOrder::TopToBottomLeftToRight => "Top → Bottom, Left → Right",
-            NUpOrder::RightToLeftTopToBottom => "Right → Left, Top → Bottom",
-            NUpOrder::BottomToTopLeftToRight => "Bottom → Top, Left → Right",
+            NUpOrder::LeftToRightTopToBottom => "Left to Right, Top to Bottom",
+            NUpOrder::TopToBottomLeftToRight => "Top to Bottom, Left to Right",
+            NUpOrder::RightToLeftTopToBottom => "Right to Left, Top to Bottom",
+            NUpOrder::BottomToTopLeftToRight => "Bottom to Top, Left to Right",
         }
     }
 }
@@ -550,13 +550,13 @@ pub fn build_print_instructions(settings: &PrintSettings, sheet_count: usize) ->
         }
         DuplexMode::ManualLongEdge => {
             lines.push(
-                "Manual 2-Sided (Long Edge): 1) Click 'Step 1: Front'. 2) Keep Sheet 1 on top, turn the printed stack Left↔Right (book flip), re-insert with top edge first. 3) Click 'Step 2: Back'."
+                "Manual 2-Sided (Long Edge): 1) Click 'Step 1: Front'. 2) Keep Sheet 1 on top, turn the printed stack Left-to-Right (book flip), re-insert with top edge first. 3) Click 'Step 2: Back'."
                     .into(),
             );
         }
         DuplexMode::ManualShortEdge => {
             lines.push(
-                "Manual 2-Sided (Short Edge): 1) Click 'Step 1: Front'. 2) Keep Sheet 1 on top, flip the printed stack Top↕Bottom (notepad flip), re-insert. 3) Click 'Step 2: Back'."
+                "Manual 2-Sided (Short Edge): 1) Click 'Step 1: Front'. 2) Keep Sheet 1 on top, flip the printed stack Top-to-Bottom (notepad flip), re-insert. 3) Click 'Step 2: Back'."
                     .into(),
             );
         }
@@ -873,7 +873,17 @@ pub fn show_print_modal(ctx: &egui::Context, state: &mut AppState) {
                     ui.horizontal(|ui| {
                         ui.strong("Sheet & Margin Cut Preview");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("▶").clicked() && state.print_state.preview_seq_idx + 1 < sheets.len() {
+                            if crate::icons::icon_button(
+                                ui,
+                                crate::icons::IconKind::ChevronRight,
+                                20.0,
+                                false,
+                                accent,
+                                "Next sheet",
+                            )
+                            .clicked()
+                                && state.print_state.preview_seq_idx + 1 < sheets.len()
+                            {
                                 state.print_state.preview_seq_idx += 1;
                             }
                             ui.small(format!(
@@ -882,7 +892,17 @@ pub fn show_print_modal(ctx: &egui::Context, state: &mut AppState) {
                                 sheets.len(),
                                 page_list.join(",")
                             ));
-                            if ui.small_button("◀").clicked() && state.print_state.preview_seq_idx > 0 {
+                            if crate::icons::icon_button(
+                                ui,
+                                crate::icons::IconKind::ChevronLeft,
+                                20.0,
+                                false,
+                                accent,
+                                "Previous sheet",
+                            )
+                            .clicked()
+                                && state.print_state.preview_seq_idx > 0
+                            {
                                 state.print_state.preview_seq_idx -= 1;
                             }
                         });
@@ -1041,7 +1061,7 @@ pub fn show_print_modal(ctx: &egui::Context, state: &mut AppState) {
                             let badge = format!(
                                 "P{}{}",
                                 cell.pdf_page_idx + 1,
-                                if cell.rotate_180 { " ↻180" } else { "" }
+                                if cell.rotate_180 { " 180deg" } else { "" }
                             );
                             painter.text(
                                 cell_screen.left_top() + egui::vec2(4.0, 4.0),

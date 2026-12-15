@@ -2,6 +2,7 @@ target/
 dist/
 vendor/pdfium/
 workspace_layout.json
+display_prefs.json
 tasks/
 *.pedeef.tmp
 **/*.rs.bk

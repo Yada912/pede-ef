@@ -8,16 +8,23 @@ use crate::state::{format_byte_size, AppState, MergeEntry, MergeEntrySource};
 use crate::theme::to_color32;
 use crate::widgets::draw_drop_overlay;
 use eframe::egui;
+use pede_ef_core::ops::codes::{scan_codes_in_bytes, scan_codes_in_image};
 use pede_ef_core::ops::export::{export_document, ExportMode};
-use pede_ef_core::ops::images::{add_image_to_page, insert_images_as_pages, ImagePlacement};
+use pede_ef_core::ops::images::{add_image_to_page, insert_images_as_pages};
+use pede_ef_core::ops::links::{add_link, LinkTarget};
+use pede_ef_core::ops::merge::{merge_pdfs, MergeInput, MergeSourceSpec};
+use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
+use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec};
 use pede_ef_core::SafeProject;
 use pede_ef_plugin_api::PanelId;
+use pede_ef_render::{ImageExtractMode, ObjectTransform, VisualObjectKind};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub struct PedeEfApp {
     pub state: AppState,
     panel_rects: BTreeMap<PanelId, egui::Rect>,
+    last_pointer_pos: Option<egui::Pos2>,
 }
 
 impl PedeEfApp {
@@ -25,6 +32,7 @@ impl PedeEfApp {
         Self {
             state: AppState::new(initial_file, initial_theme),
             panel_rects: BTreeMap::new(),
+            last_pointer_pos: None,
         }
     }
 
@@ -127,6 +135,17 @@ impl PedeEfApp {
                             self.state.redo();
                             ui.close();
                         }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                self.state.handle.is_some(),
+                                egui::Button::new("Find & Replace... (Ctrl+F)"),
+                            )
+                            .clicked()
+                        {
+                            self.state.open_find_panel();
+                            ui.close();
+                        }
                     });
 
                     ui.menu_button("Tools & MCP", |ui| {
@@ -171,18 +190,25 @@ impl PedeEfApp {
                             let vis = self.state.layout.is_visible(panel);
                             if ui.checkbox(&mut { vis }, panel.title()).clicked() {
                                 if vis {
-                                    self.state.layout.dock_back(panel);
+                                    self.state.layout.popped_out.retain(|e| e.panel != panel);
                                     if let Some(tp) = self.state.layout.dock_state.find_tab(&panel) {
                                         self.state.layout.dock_state.remove_tab(tp);
                                     }
+                                    if panel == PanelId::Find {
+                                        self.state.layout.find_docked_by_user = false;
+                                    }
+                                } else if panel == PanelId::Find {
+                                    self.state.layout.open_find_panel();
                                 } else {
                                     self.state.layout.focus_or_open(panel);
                                 }
+                                self.state.visible_panels_snapshot = self.state.layout.visible_panels();
                             }
                         }
                         ui.separator();
                         if ui.button("Reset Dock Layout").clicked() {
                             self.state.layout = WorkspaceLayout::preset_default();
+                            self.state.visible_panels_snapshot = self.state.layout.visible_panels();
                             ui.close();
                         }
                         if ui.button("Save Layout").clicked() {
@@ -193,6 +219,36 @@ impl PedeEfApp {
                         }
                         if ui.button("Preferences & Themes...").clicked() {
                             self.state.focus_panel(PanelId::Settings);
+                            ui.close();
+                        }
+                    });
+
+                    ui.separator();
+                    crate::panels::guide_about::show_ribbon_search(ui, &mut self.state);
+                    ui.separator();
+                    ui.menu_button("Help", |ui| {
+                        if ui
+                            .button("User Guide & Examples...")
+                            .on_hover_text("Open the categorized User Guide with step-by-step examples")
+                            .clicked()
+                        {
+                            self.state.show_guide_modal = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button("About pede-ef...")
+                            .on_hover_text("Show version, logo, features, and portable storage info")
+                            .clicked()
+                        {
+                            self.state.show_about_modal = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button("MCP Server Setup...")
+                            .on_hover_text("Open the MCP integration panel and tool catalog")
+                            .clicked()
+                        {
+                            self.state.focus_panel(PanelId::Mcp);
                             ui.close();
                         }
                     });
@@ -260,7 +316,7 @@ impl PedeEfApp {
                     ui.separator();
                     ui.small(&self.state.status_message);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small("v0.2.0");
+                        ui.small(concat!("v", env!("CARGO_PKG_VERSION")));
                         show_small_logotype(ui, &self.state.theme.active, 13.0)
                             .on_hover_text("pede-ef - pdf editor");
                     });
@@ -564,11 +620,22 @@ impl PedeEfApp {
         if dropped.is_empty() {
             return;
         }
-        let drop_pos = ctx.input(|i| i.pointer.hover_pos());
+        let drop_pos = ctx.input(|i| {
+            i.pointer
+                .hover_pos()
+                .or(i.pointer.latest_pos())
+                .or(i.pointer.interact_pos())
+                .or(self.last_pointer_pos)
+        });
         let is_img = |p: &Path| {
             p.extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"))
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" | "tif" | "tiff"))
+        };
+        let is_svg = |p: &Path| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
         };
         let is_pdf = |p: &Path| {
             p.extension()
@@ -626,12 +693,15 @@ impl PedeEfApp {
 
         if over_panel(PanelId::Pages) && self.state.handle.is_some() {
             let mut img_blobs = Vec::new();
+            let mut pdf_paths = Vec::new();
             for p in dropped {
                 if is_img(p) {
                     if let Ok(bytes) = std::fs::read(p) {
                         img_blobs.push(bytes);
                     }
-                } else if is_pdf(p) || p.is_dir() {
+                } else if is_pdf(p) {
+                    pdf_paths.push(p.to_path_buf());
+                } else if p.is_dir() {
                     self.state.open_path_in_new_tab(p);
                 }
             }
@@ -648,41 +718,82 @@ impl PedeEfApp {
                     }
                 }
             }
+            if !pdf_paths.is_empty() {
+                let merged = if let Some(cur_doc) = self.state.handle.as_ref().and_then(|h| h.doc()) {
+                    let mut inputs: Vec<MergeInput<'_>> = vec![MergeInput::Document {
+                        doc: cur_doc,
+                        pages: None,
+                    }];
+                    for path in &pdf_paths {
+                        inputs.push(MergeInput::Path(MergeSourceSpec {
+                            path: path.clone(),
+                            pages: None,
+                        }));
+                    }
+                    merge_pdfs(&inputs)
+                } else {
+                    Err(pede_ef_core::CoreError::Operation("No active document".into()))
+                };
+                match merged {
+                    Ok(mut new_doc) => {
+                        if let Ok(new_bytes) = Self::serialize_lopdf_doc(&mut new_doc) {
+                            self.state.apply_pdfium_mutation(
+                                format!("Appended {} dropped PDF file(s) to pages", pdf_paths.len()),
+                                new_bytes,
+                            );
+                        }
+                    }
+                    Err(e) => self.state.log(format!("Append dropped PDF failed: {e}")),
+                }
+            }
             return;
         }
 
         if over_panel(PanelId::Canvas) && self.state.handle.is_some() {
-            let mut handled_img = false;
+            let mut handled = false;
             for p in dropped {
                 if is_img(p) {
                     if let Ok(bytes) = std::fs::read(p) {
+                        let placement = crate::state::fit_image_placement(&bytes, 96.0, 420.0, 180.0, false);
                         let before = self.state.snapshot_before_mutation();
                         let page = self.state.active_page;
                         if let Some(doc) = self.state.handle.as_mut().and_then(|h| h.doc_mut()) {
-                            if add_image_to_page(
+                            if add_image_to_page(doc, page, &bytes, placement).is_ok() {
+                                self.state.commit_mutation("Placed dropped image", before);
+                                handled = true;
+                            }
+                        }
+                    }
+                } else if is_svg(p) {
+                    if let Ok(svg_text) = std::fs::read_to_string(p) {
+                        let before = self.state.snapshot_before_mutation();
+                        let page = self.state.active_page;
+                        if let Some(doc) = self.state.handle.as_mut().and_then(|h| h.doc_mut()) {
+                            match add_svg_to_page(
                                 doc,
                                 page,
-                                &bytes,
-                                ImagePlacement {
+                                &svg_text,
+                                SvgPlacement {
                                     x_pt: 96.0,
                                     y_pt: 420.0,
-                                    width_pt: 180.0,
-                                    height_pt: 135.0,
-                                    rotation_deg: 0.0,
+                                    width_pt: None,
+                                    height_pt: None,
                                 },
-                            )
-                            .is_ok()
-                            {
-                                self.state.commit_mutation("Placed dropped image", before);
-                                handled_img = true;
+                            ) {
+                                Ok(_) => {
+                                    self.state.commit_mutation("Placed dropped SVG vector", before);
+                                    handled = true;
+                                }
+                                Err(e) => self.state.log(format!("SVG drop failed: {e}")),
                             }
                         }
                     }
                 } else if is_pdf(p) || p.is_dir() || p.extension().is_some_and(|e| e == "pedeef") {
                     self.state.open_path_in_new_tab(p);
+                    handled = true;
                 }
             }
-            if handled_img {
+            if handled {
                 return;
             }
         }
@@ -696,10 +807,21 @@ impl PedeEfApp {
                         .unwrap_or_else(|| "Image".into());
                     self.state.add_external_image_to_clipboard(bytes, name);
                 }
+            } else if is_svg(p) && self.state.handle.is_some() {
+                if let Ok(svg_text) = std::fs::read_to_string(p) {
+                    self.state.add_external_text_to_clipboard(svg_text);
+                }
             } else {
                 self.state.open_path_in_new_tab(p);
             }
         }
+    }
+
+    fn serialize_lopdf_doc(doc: &lopdf::Document) -> anyhow::Result<Vec<u8>> {
+        let mut clone = doc.clone();
+        let mut buf = Vec::new();
+        clone.save_to(&mut buf)?;
+        Ok(buf)
     }
 }
 
@@ -707,10 +829,14 @@ impl eframe::App for PedeEfApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        if let Some(p) = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())) {
+            self.last_pointer_pos = Some(p);
+        }
         self.state.theme.poll_hot_reload();
         self.state.theme.apply_to_egui(&ctx);
         self.state.poll_render_worker(&ctx);
         self.state.poll_ocr_worker();
+        self.state.poll_box_ocr_worker();
 
         // Route dropped files cleanly to the hovered surface / modal
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -722,7 +848,59 @@ impl eframe::App for PedeEfApp {
         });
         self.route_dropped_files(&ctx, &dropped);
 
+        // Universal Copy / Cut / Paste across all non-text-input tabs (`egui-winit` turns Ctrl+C/X/V into Event::Copy/Cut/Paste)
+        if !ctx.egui_wants_keyboard_input() && self.state.handle.is_some() {
+            let events = ctx.input(|i| i.events.clone());
+            let mut did_copy = false;
+            let mut did_cut = false;
+            let mut paste_text: Option<String> = None;
+            let mut paste_img = None;
+            let mut want_paste_event = false;
+            for ev in events {
+                match ev {
+                    egui::Event::Copy => did_copy = true,
+                    egui::Event::Cut => did_cut = true,
+                    egui::Event::Paste(s) => {
+                        want_paste_event = true;
+                        paste_text = Some(s);
+                    }
+                    egui::Event::PasteImage(img) => {
+                        want_paste_event = true;
+                        paste_img = Some(img);
+                    }
+                    _ => {}
+                }
+            }
+            let paste_in_place = ctx.input(|i| {
+                (i.modifiers.ctrl || i.modifiers.command)
+                    && i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::V)
+            });
+            if did_copy {
+                self.state.copy_selection_to_clipboard();
+            } else if did_cut {
+                self.state.copy_selection_to_clipboard();
+                crate::canvas::apply_object_transform(
+                    &mut self.state,
+                    ObjectTransform::Delete,
+                    "Cut selection to Clipboard",
+                );
+            } else if want_paste_event || paste_in_place {
+                self.state
+                    .paste_universal(paste_in_place, paste_text, paste_img, None);
+            }
+        }
+
         // Global shortcuts
+        if ctx.input(|i| {
+            (i.modifiers.ctrl || i.modifiers.command)
+                && (i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::H))
+        }) && self.state.handle.is_some()
+        {
+            self.state.find_replace_expanded = true;
+            self.state.open_find_panel();
+        }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
             if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
                 self.state.open_path_in_new_tab(&p);
@@ -747,11 +925,22 @@ impl eframe::App for PedeEfApp {
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Y)) {
             self.state.redo();
         }
+        if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::K)) {
+            self.state.ribbon_search_focus_req = true;
+        }
 
         self.show_menu_bar(ui);
         self.show_doc_tab_bar(ui);
         self.show_status_bar(ui);
 
+        self.panel_rects.clear();
+        {
+            let pre_actions: Vec<_> = self.state.pending_layout_actions.drain(..).collect();
+            for act in pre_actions {
+                self.state.layout.apply_action(act);
+            }
+            self.state.visible_panels_snapshot = self.state.layout.visible_panels();
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(to_color32(&self.state.theme.active.colors.canvas_bg)))
             .show(ui, |ui| {
@@ -761,11 +950,21 @@ impl eframe::App for PedeEfApp {
                 };
                 show_dock_area(ui, &mut layout, &mut render_fn, &mut self.panel_rects);
                 self.state.layout = layout;
+                let post_actions: Vec<_> = self.state.pending_layout_actions.drain(..).collect();
+                for act in post_actions {
+                    self.state.layout.apply_action(act);
+                }
+                self.state.visible_panels_snapshot = self.state.layout.visible_panels();
             });
 
         show_merge_modal(&ctx, &mut self.state);
         show_print_modal(&ctx, &mut self.state);
         crate::watermark::show_watermark_modal(&ctx, &mut self.state);
+        show_add_link_modal(&ctx, &mut self.state);
+        show_code_scan_modal(&ctx, &mut self.state);
+        show_calibrate_modal(&ctx, &mut self.state);
+        crate::panels::guide_about::show_guide_modal(&ctx, &mut self.state);
+        crate::panels::guide_about::show_about_modal(&ctx, &mut self.state);
         self.show_save_modal(&ctx);
 
         // Floating lightweight drag ghost badge when dragging a Tab, Clipboard item, or Page card
@@ -818,6 +1017,7 @@ impl eframe::App for PedeEfApp {
         }
 
         if self.state.ocr_in_progress
+            || self.state.box_ocr_in_progress
             || (self.state.handle.is_some()
                 && (self.state.render_worker.has_pending()
                     || self.state.last_zoom_change_time.is_some()))
@@ -829,5 +1029,332 @@ impl eframe::App for PedeEfApp {
     fn on_exit(&mut self) {
         let layout_path = crate::theme::portable_root().join("workspace_layout.json");
         self.state.layout.save(&layout_path);
+    }
+}
+
+pub fn open_add_link_for_selection(state: &mut AppState) {
+    let indices = state.active_selected_indices();
+    if indices.is_empty() {
+        state.log("Select an object, text, or SVG first before adding a link");
+        return;
+    }
+    let mut min_x = f64::MAX;
+    let mut min_y = f64::MAX;
+    let mut max_x = f64::MIN;
+    let mut max_y = f64::MIN;
+    let mut found = false;
+    for vo in &state.visual_layout.objects {
+        if indices.contains(&vo.object_index) {
+            found = true;
+            min_x = min_x.min(vo.x_pt);
+            min_y = min_y.min(vo.y_pt);
+            max_x = max_x.max(vo.x_pt + vo.width_pt.max(1.0));
+            max_y = max_y.max(vo.y_pt + vo.height_pt.max(1.0));
+        }
+    }
+    if !found {
+        state.log("Selected object bounds unavailable for linking");
+        return;
+    }
+    state.link_pending_rect = Some([min_x, min_y, max_x, max_y]);
+    state.show_add_link_modal = true;
+}
+
+pub fn trigger_qr_scan_selection(state: &mut AppState) {
+    let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
+        return;
+    };
+    let Some(vo) = state.selected_visual_object().cloned() else {
+        state.log("Select an image or barcode/QR object first to scan");
+        return;
+    };
+    let page = state.active_page;
+    let rect = [
+        vo.x_pt,
+        vo.y_pt,
+        vo.x_pt + vo.width_pt.max(1.0),
+        vo.y_pt + vo.height_pt.max(1.0),
+    ];
+
+    let mut all_codes = Vec::new();
+    if vo.kind == VisualObjectKind::Image {
+        for mode in [
+            ImageExtractMode::RawOriginal,
+            ImageExtractMode::ProcessedWhiteBg,
+        ] {
+            if let Ok(ext) = state
+                .renderer
+                .extract_visual_image(&bytes, page, vo.object_index, mode)
+            {
+                let mut decoded = scan_codes_in_bytes(&ext.bytes);
+                all_codes.append(&mut decoded);
+            }
+        }
+    }
+    // Also render the exact page bounding box at high resolution so vector QR codes and XObjects decode reliably
+    if all_codes.is_empty() {
+        if let Ok(region_img) = state.renderer.render_region_image(
+            &bytes,
+            page,
+            [
+                vo.x_pt,
+                vo.y_pt,
+                vo.width_pt.max(8.0),
+                vo.height_pt.max(8.0),
+            ],
+            300,
+        ) {
+            let mut decoded = scan_codes_in_image(&region_img);
+            all_codes.append(&mut decoded);
+        }
+    }
+
+    // Deduplicate identical format+text hits across extraction passes
+    let mut deduped: Vec<pede_ef_core::ops::codes::DecodedCode> = Vec::new();
+    for c in all_codes {
+        if !deduped
+            .iter()
+            .any(|existing| existing.format == c.format && existing.text == c.text)
+        {
+            deduped.push(c);
+        }
+    }
+
+    state.code_scan_results = deduped;
+    state.code_scan_source_label = format!(
+        "{:?} #{} ({:.0}x{:.0} pt)",
+        vo.kind, vo.object_index, vo.width_pt, vo.height_pt
+    );
+    state.code_scan_source_rect = Some(rect);
+    state.show_code_scan_modal = true;
+    state.log(format!(
+        "QR/Barcode scan found {} code(s) in object #{}",
+        state.code_scan_results.len(),
+        vo.object_index
+    ));
+}
+
+fn show_add_link_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.show_add_link_modal {
+        return;
+    }
+    let Some(rect) = state.link_pending_rect else {
+        state.show_add_link_modal = false;
+        return;
+    };
+    let mut open = state.show_add_link_modal;
+    let mut close_now = false;
+    let page_count = state.page_count().max(1);
+    egui::Window::new("Embed Link on Selection")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "Selection bbox: ({:.1}, {:.1}) to ({:.1}, {:.1}) pt",
+                rect[0], rect[1], rect[2], rect[3]
+            ));
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.link_target_is_page, false, "External URL / URI");
+                ui.selectable_value(&mut state.link_target_is_page, true, "Internal PDF Page");
+            });
+            ui.add_space(4.0);
+            if state.link_target_is_page {
+                let mut pg = state.link_target_page_draft.clamp(1, page_count);
+                ui.horizontal(|ui| {
+                    ui.label("Target page:");
+                    ui.add(egui::DragValue::new(&mut pg).range(1..=page_count));
+                });
+                state.link_target_page_draft = pg;
+            } else {
+                ui.label("URL (e.g. https://... or mailto:...):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.link_uri_draft)
+                        .desired_width(340.0),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Embed Link").clicked() {
+                    let target = if state.link_target_is_page {
+                        LinkTarget::GoToPage(state.link_target_page_draft.saturating_sub(1))
+                    } else {
+                        LinkTarget::Uri(state.link_uri_draft.trim().to_string())
+                    };
+                    let valid = match &target {
+                        LinkTarget::Uri(u) => !u.is_empty(),
+                        LinkTarget::GoToPage(p) => *p < page_count,
+                        LinkTarget::Other(s) => !s.is_empty(),
+                    };
+                    if valid {
+                        let before = state.snapshot_before_mutation();
+                        let page = state.active_page;
+                        if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
+                            match add_link(doc, page, rect, target) {
+                                Ok(_) => {
+                                    state.commit_mutation("Embedded hyperlink onto selection", before);
+                                    state.active_tool = crate::state::ActiveTool::Select;
+                                    close_now = true;
+                                }
+                                Err(e) => state.log(format!("Add link failed: {e}")),
+                            }
+                        }
+                    } else {
+                        state.log("Enter a valid URL or page number first");
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    close_now = true;
+                }
+            });
+        });
+    if !open || close_now {
+        state.show_add_link_modal = false;
+        state.link_pending_rect = None;
+        state.active_tool = crate::state::ActiveTool::Select;
+    }
+}
+
+fn show_code_scan_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.show_code_scan_modal {
+        return;
+    }
+    let mut open = state.show_code_scan_modal;
+    let mut close_now = false;
+    let results = state.code_scan_results.clone();
+    let source_label = state.code_scan_source_label.clone();
+    let source_rect = state.code_scan_source_rect;
+
+    egui::Window::new("QR & Barcode Scan Result")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(440.0)
+        .show(ctx, |ui| {
+            ui.label(egui::RichText::new(format!("Source: {source_label}")).small().weak());
+            ui.separator();
+            if results.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(245, 158, 11),
+                    "No QR code or supported barcode detected in this selection.",
+                );
+                ui.label("Supported: QR, Data Matrix, Aztec, PDF417, EAN-8/13, UPC-A/E, Code 39/93/128, ITF, Codabar.");
+            } else {
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    for (idx, code) in results.iter().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(format!("#{} {} ({})", idx + 1, code.format, code.kind.label()));
+                            });
+                            let mut payload = code.text.clone();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut payload)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Copy Payload").clicked() {
+                                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                                        let _ = cb.set_text(code.text.clone());
+                                    }
+                                    state.clipboard_last_copied_os_text = Some(code.text.clone());
+                                    state.add_external_text_to_clipboard(code.text.clone());
+                                }
+                                if let Some(uri) = &code.link {
+                                    if ui.button("Open Link").clicked() {
+                                        ctx.open_url(egui::OpenUrl::new_tab(uri.clone()));
+                                    }
+                                    if let Some(r) = source_rect {
+                                        if ui.button("Embed as Clickable PDF Link").clicked() {
+                                            let before = state.snapshot_before_mutation();
+                                            let page = state.active_page;
+                                            if let Some(doc) =
+                                                state.handle.as_mut().and_then(|h| h.doc_mut())
+                                            {
+                                                if add_link(
+                                                    doc,
+                                                    page,
+                                                    r,
+                                                    LinkTarget::Uri(uri.clone()),
+                                                )
+                                                .is_ok()
+                                                {
+                                                    state.commit_mutation(
+                                                        "Embedded scanned QR link",
+                                                        before,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if ui.button("Insert Payload as Text Box").clicked() {
+                                    let before = state.snapshot_before_mutation();
+                                    let page = state.active_page;
+                                    let (tx, ty) = source_rect
+                                        .map(|r| (r[0], (r[1] - 24.0).max(20.0)))
+                                        .unwrap_or((96.0, 120.0));
+                                    let spec = TextBoxSpec {
+                                        x_pt: tx,
+                                        y_pt: ty,
+                                        width_pt: 220.0,
+                                        height_pt: 28.0,
+                                        text: code.text.clone(),
+                                        font_name: state.textbox_font.clone(),
+                                        font_size: 10.0,
+                                        color_rgb: [0, 0, 0],
+                                        bg_color_rgb: None,
+                                        border_color_rgb: None,
+                                        rotation_deg: 0.0,
+                                        align: TextAlign::Left,
+                                    };
+                                    if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut())
+                                    {
+                                        if add_text_box(doc, page, &spec).is_ok() {
+                                            state.commit_mutation(
+                                                "Inserted QR/barcode text box",
+                                                before,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_now = true;
+            }
+        });
+
+    if !open || close_now {
+        state.show_code_scan_modal = false;
+    }
+}
+
+fn show_calibrate_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.show_calibrate_modal {
+        return;
+    }
+    let mut open = state.show_calibrate_modal;
+    let mut close_now = false;
+    egui::Window::new("Calibrate 1:1 Real-Life Screen Scale")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            crate::panels::console_settings::show_ruler_calibration_widget(ui, state);
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_now = true;
+            }
+        });
+    if !open || close_now {
+        state.show_calibrate_modal = false;
     }
 }

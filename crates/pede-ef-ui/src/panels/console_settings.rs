@@ -1,6 +1,6 @@
 use crate::branding::show_full_logo;
 use crate::canvas::copy_text_to_clipboard;
-use crate::state::AppState;
+use crate::state::{detect_monitor_physical_ppi, AppState, RulerUnit};
 use eframe::egui;
 use pede_ef_plugin_api::ThemeSpec;
 
@@ -187,6 +187,10 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
         });
 
         ui.separator();
+        ui.strong("Rulers & 1:1 Real-Life Physical Scale");
+        show_ruler_calibration_widget(ui, state);
+
+        ui.separator();
         ui.strong(format!("Loaded Mods ({})", state.mods.len()));
         if state.mods.is_empty() {
             ui.small("No mods in ./mods/. See mods/README.md to add themes or external tool hooks.");
@@ -203,8 +207,134 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
             show_full_logo(ui, &state.theme.active, 32.0)
                 .on_hover_text("pede-ef - pdf editor");
             ui.add_space(4.0);
-            ui.small("pede-ef - pdf editor · High-Performance Rust PDF Studio · v0.2.0");
+            ui.small(concat!(
+                "pede-ef - pdf editor · High-Performance Rust PDF Studio · v",
+                env!("CARGO_PKG_VERSION")
+            ));
         });
         ui.add_space(6.0);
+    });
+}
+
+pub fn show_ruler_calibration_widget(ui: &mut egui::Ui, state: &mut AppState) {
+    let accent = crate::theme::to_color32(&state.theme.active.colors.accent);
+    let ppp = ui.ctx().pixels_per_point().max(0.25);
+
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut state.show_rulers, "Show 4-Edge Rulers").changed() {
+            state.save_display_prefs();
+        }
+        ui.label("Unit:");
+        egui::ComboBox::from_id_salt("settings_ruler_unit_combo")
+            .selected_text(state.ruler_unit.label())
+            .width(64.0)
+            .show_ui(ui, |ui| {
+                for u in RulerUnit::ALL {
+                    if ui
+                        .selectable_value(&mut state.ruler_unit, u, u.label())
+                        .changed()
+                    {
+                        state.save_display_prefs();
+                    }
+                }
+            });
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Screen PPI:");
+        if ui
+            .add(
+                egui::DragValue::new(&mut state.monitor_physical_ppi)
+                    .speed(0.5)
+                    .range(48.0..=500.0)
+                    .suffix(" PPI"),
+            )
+            .changed()
+        {
+            state.save_display_prefs();
+        }
+        if ui.small_button("Auto-Detect").clicked() {
+            state.monitor_ppi_detected = detect_monitor_physical_ppi();
+            if let Some(d) = state.monitor_ppi_detected {
+                state.monitor_physical_ppi = d;
+                state.save_display_prefs();
+                state.log(format!("Detected monitor physical density: {d:.1} PPI"));
+            } else {
+                state.log("OS EDID physical size unavailable; calibrate using a physical ruler below.");
+            }
+        }
+        if let Some(d) = state.monitor_ppi_detected {
+            ui.small(format!("(OS: {d:.1} PPI · OS Scale: {:.0}%)", ppp * 100.0));
+        }
+        if ui.button("Apply 1:1 Real Size Zoom").clicked() {
+            let rz = state.real_size_zoom(ppp);
+            state.zoom = rz;
+            state.last_zoom_change_time = Some(std::time::Instant::now());
+            state.log(format!("Set 1:1 physical real-size zoom ({:.1}%)", rz * 100.0));
+        }
+    });
+
+    // Visual ruler calibration strip: 50 mm reference bar rendered at current `monitor_physical_ppi`
+    let ref_mm = 50.0_f32;
+    let bar_logical_px = (ref_mm / 25.4) * state.monitor_physical_ppi / ppp;
+    ui.small("Hold a physical mm/cm ruler against the bar below and adjust Screen PPI until it measures 50 mm (5.0 cm):");
+    let desired_w = bar_logical_px.clamp(40.0, ui.available_width().max(80.0));
+    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(desired_w, 22.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(bar_rect, 2.0, accent.linear_multiply(0.18));
+    painter.rect_stroke(bar_rect, 2.0, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+    for i in 0..=50 {
+        let frac = (i as f32) / 50.0;
+        let x = bar_rect.left() + bar_rect.width() * frac;
+        let tick_h = if i % 10 == 0 {
+            13.0
+        } else if i % 5 == 0 {
+            9.0
+        } else {
+            5.0
+        };
+        painter.line_segment(
+            [
+                egui::pos2(x, bar_rect.bottom()),
+                egui::pos2(x, bar_rect.bottom() - tick_h),
+            ],
+            egui::Stroke::new(1.0, accent),
+        );
+    }
+    painter.text(
+        bar_rect.center_top() + egui::vec2(0.0, 2.0),
+        egui::Align2::CENTER_TOP,
+        "5.0 cm / 50 mm",
+        egui::FontId::monospace(10.0),
+        ui.visuals().text_color(),
+    );
+
+    ui.separator();
+    ui.strong("Startup & Help");
+    if ui
+        .checkbox(
+            &mut state.show_guide_on_startup,
+            "Show User Guide & Examples on startup",
+        )
+        .on_hover_text("Automatically open the quick-start guide and command reference whenever pede-ef starts")
+        .changed()
+    {
+        state.save_display_prefs();
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .button("Show User Guide")
+            .on_hover_text("Open the interactive User Guide, workflows, and examples")
+            .clicked()
+        {
+            state.show_guide_modal = true;
+        }
+        if ui
+            .button("About pede-ef")
+            .on_hover_text("View version, architecture overview, and portable workspace path")
+            .clicked()
+        {
+            state.show_about_modal = true;
+        }
     });
 }

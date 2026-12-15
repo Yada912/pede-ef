@@ -1,4 +1,4 @@
-use crate::icons::{icon_button, IconKind};
+use crate::icons::{icon_button, small_icon_button, IconKind};
 use crate::state::{AppState, ClipboardItemKind};
 use crate::theme::to_color32;
 use crate::widgets::draw_drop_overlay;
@@ -66,21 +66,30 @@ pub fn show_clipboard_panel(ui: &mut egui::Ui, state: &mut AppState) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for item in &items {
                 let is_active = state.active_clipboard_id == Some(item.id);
+                let fill = if is_active {
+                    accent.linear_multiply(0.18)
+                } else {
+                    to_color32(&state.theme.active.colors.panel_bg)
+                };
                 let stroke = if is_active {
-                    egui::Stroke::new(1.5, accent)
+                    egui::Stroke::new(1.8, accent)
                 } else {
                     ui.visuals().widgets.noninteractive.bg_stroke
                 };
-                egui::Frame::NONE
-                    .fill(to_color32(&state.theme.active.colors.panel_bg))
+                let card_resp = egui::Frame::NONE
+                    .fill(fill)
                     .stroke(stroke)
                     .corner_radius(egui::CornerRadius::same(4))
                     .inner_margin(6.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let label_rt = if is_active {
+                                egui::RichText::new(&item.label).strong().color(accent)
+                            } else {
+                                egui::RichText::new(&item.label).strong()
+                            };
                             let drag_lbl = ui.add(
-                                egui::Label::new(egui::RichText::new(&item.label).strong())
-                                    .sense(egui::Sense::click_and_drag()),
+                                egui::Label::new(label_rt).sense(egui::Sense::click_and_drag()),
                             );
                             if drag_lbl.clicked() {
                                 state.active_clipboard_id = Some(item.id);
@@ -101,6 +110,9 @@ pub fn show_clipboard_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                 {
                                     place_id = Some(item.id);
                                 }
+                                if is_active {
+                                    ui.colored_label(accent, egui::RichText::new("ACTIVE").small().strong());
+                                }
                             });
                         });
 
@@ -114,7 +126,7 @@ pub fn show_clipboard_panel(ui: &mut egui::Ui, state: &mut AppState) {
                             } => {
                                 if let Some(pt) = preview_text {
                                     format!(
-                                        "{} obj(s) | {:.0}×{:.0}pt | \"{}\"",
+                                        "{} obj(s) | {:.0}x{:.0}pt | \"{}\"",
                                         object_indices.len(),
                                         width_pt,
                                         height_pt,
@@ -122,7 +134,7 @@ pub fn show_clipboard_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                     )
                                 } else {
                                     format!(
-                                        "{} PDF object(s) | {:.0}×{:.0}pt",
+                                        "{} PDF object(s) | {:.0}x{:.0}pt",
                                         object_indices.len(),
                                         width_pt,
                                         height_pt
@@ -133,13 +145,25 @@ pub fn show_clipboard_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                 width_px,
                                 height_px,
                                 ..
-                            } => format!("External Image | {width_px}×{height_px} px"),
+                            } => format!("External Image | {width_px}x{height_px} px"),
                             ClipboardItemKind::ExternalText { text } => {
                                 format!("Text ({} chars)", text.chars().count())
                             }
                         };
                         ui.small(sub);
                     });
+                let bg_sense = ui.interact(
+                    card_resp.response.rect,
+                    ui.scope_id().with(("cb_card", item.id)),
+                    egui::Sense::click_and_drag(),
+                );
+                if bg_sense.clicked() {
+                    state.active_clipboard_id = Some(item.id);
+                }
+                if bg_sense.drag_started() {
+                    state.active_clipboard_id = Some(item.id);
+                    state.dragging_clipboard_id = Some(item.id);
+                }
                 ui.add_space(4.0);
             }
         });
@@ -179,19 +203,19 @@ pub fn show_history_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(
-                !undo_labels.is_empty(),
-                egui::Button::new("↩ Undo").small(),
-            )
+            .add_enabled_ui(!undo_labels.is_empty(), |ui| {
+                small_icon_button(ui, IconKind::Undo, "Undo", false, accent, "Undo last edit")
+            })
+            .inner
             .clicked()
         {
             state.undo();
         }
         if ui
-            .add_enabled(
-                !redo_labels.is_empty(),
-                egui::Button::new("↪ Redo").small(),
-            )
+            .add_enabled_ui(!redo_labels.is_empty(), |ui| {
+                small_icon_button(ui, IconKind::Redo, "Redo", false, accent, "Redo edit")
+            })
+            .inner
             .clicked()
         {
             state.redo();
@@ -216,32 +240,44 @@ pub fn show_history_panel(ui: &mut egui::Ui, state: &mut AppState) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         // Step 0: Initial opened/created document state
         let is_cur0 = cur_len == 0;
-        let lbl0 = if is_cur0 {
-            "● Initial Document State (Current)"
-        } else {
-            "  0. Initial Document State"
-        };
-        if ui.selectable_label(is_cur0, lbl0).clicked() && !is_cur0 {
-            jump_target = Some(0);
-        }
+        ui.horizontal(|ui| {
+            if is_cur0 {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                crate::icons::draw_icon(ui.painter(), r, IconKind::Dot, accent);
+            }
+            let lbl0 = if is_cur0 {
+                "Initial Document State (Current)"
+            } else {
+                "0. Initial Document State"
+            };
+            if ui.selectable_label(is_cur0, lbl0).clicked() && !is_cur0 {
+                jump_target = Some(0);
+            }
+        });
 
         // Undo stack entries (oldest step 1 ..= cur_len)
         for (i, label) in undo_labels.iter().enumerate() {
             let step_idx = i + 1;
             let is_current = step_idx == cur_len;
-            let text = if is_current {
-                format!("● {step_idx}. {label} (Current)")
-            } else {
-                format!("  {step_idx}. {label}")
-            };
-            let rt = if is_current {
-                egui::RichText::new(text).strong().color(accent)
-            } else {
-                egui::RichText::new(text)
-            };
-            if ui.selectable_label(is_current, rt).clicked() && !is_current {
-                jump_target = Some(step_idx);
-            }
+            ui.horizontal(|ui| {
+                if is_current {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    crate::icons::draw_icon(ui.painter(), r, IconKind::Dot, accent);
+                }
+                let text = if is_current {
+                    format!("{step_idx}. {label} (Current)")
+                } else {
+                    format!("{step_idx}. {label}")
+                };
+                let rt = if is_current {
+                    egui::RichText::new(text).strong().color(accent)
+                } else {
+                    egui::RichText::new(text)
+                };
+                if ui.selectable_label(is_current, rt).clicked() && !is_current {
+                    jump_target = Some(step_idx);
+                }
+            });
         }
 
         // Redo stack entries (top of redo_stack is the very next redo!)

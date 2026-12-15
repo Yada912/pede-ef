@@ -93,6 +93,25 @@ pub fn list_page_images(doc: &Document, page_idx: usize) -> Result<Vec<PdfImageI
 
 /// Extracts the image in its original format (raw JPEG/JP2 bytes untouched, or lossless PNG for Flate/raw).
 pub fn extract_image_original(doc: &Document, object_id: ObjectId) -> Result<ExtractedImage> {
+    extract_image_with_options(doc, object_id, true, false)
+}
+
+/// Extracts the raw image stream without `/SMask` alpha compositing (or untouched JPEG/JP2).
+pub fn extract_image_raw_unmasked(doc: &Document, object_id: ObjectId) -> Result<ExtractedImage> {
+    extract_image_with_options(doc, object_id, false, false)
+}
+
+/// Extracts the image composited onto a pure opaque white `#FFFFFF` background.
+pub fn extract_image_flattened_white(doc: &Document, object_id: ObjectId) -> Result<ExtractedImage> {
+    extract_image_with_options(doc, object_id, true, true)
+}
+
+fn extract_image_with_options(
+    doc: &Document,
+    object_id: ObjectId,
+    apply_smask: bool,
+    flatten_white: bool,
+) -> Result<ExtractedImage> {
     let stream = match doc.get_object(object_id)? {
         Object::Stream(s) => s,
         _ => return Err(CoreError::ObjectNotFound(format!("{object_id:?}"))),
@@ -102,7 +121,7 @@ pub fn extract_image_original(doc: &Document, object_id: ObjectId) -> Result<Ext
     let height = dict.get(b"Height").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0) as u32;
     let filter = describe_filter(dict.get(b"Filter").ok());
 
-    if filter.contains("DCTDecode") {
+    if !flatten_white && filter.contains("DCTDecode") {
         return Ok(ExtractedImage {
             bytes: stream.content.clone(),
             extension: "jpg",
@@ -111,7 +130,7 @@ pub fn extract_image_original(doc: &Document, object_id: ObjectId) -> Result<Ext
             height,
         });
     }
-    if filter.contains("JPXDecode") {
+    if !flatten_white && filter.contains("JPXDecode") {
         return Ok(ExtractedImage {
             bytes: stream.content.clone(),
             extension: "jp2",
@@ -121,8 +140,47 @@ pub fn extract_image_original(doc: &Document, object_id: ObjectId) -> Result<Ext
         });
     }
 
-    // Reconstruct lossless PNG from decompressed pixels (+ optional /SMask alpha)
-    let rgba = decode_stream_to_rgba(doc, stream, width, height)?;
+    let mut rgba = decode_stream_to_rgba(doc, stream, width, height, apply_smask)?;
+    if flatten_white {
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        for px in rgba.chunks_exact(4) {
+            let a = px[3] as f32 / 255.0;
+            let inv = 1.0 - a;
+            rgb.push((px[0] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8);
+            rgb.push((px[1] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8);
+            rgb.push((px[2] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8);
+        }
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes))
+            .write_image(&rgb, width, height, ColorType::Rgb8.into())?;
+        return Ok(ExtractedImage {
+            bytes: png_bytes,
+            extension: "png",
+            mime: "image/png",
+            width,
+            height,
+        });
+    }
+
+    if !apply_smask {
+        // Strip alpha into RGB PNG so raw image channels without soft mask are preserved intact
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        for px in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes))
+            .write_image(&rgb, width, height, ColorType::Rgb8.into())?;
+        rgba = png_bytes;
+        return Ok(ExtractedImage {
+            bytes: rgba,
+            extension: "png",
+            mime: "image/png",
+            width,
+            height,
+        });
+    }
+
     let mut png_bytes = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes));
     encoder.write_image(&rgba, width, height, ColorType::Rgba8.into())?;
@@ -356,32 +414,54 @@ pub fn insert_images_as_pages(
 
 fn collect_page_image_xobjects(doc: &Document, page_id: ObjectId) -> HashMap<String, ObjectId> {
     let mut out = HashMap::new();
+    let mut visited = std::collections::HashSet::new();
     for res in crate::ops::collect_page_resource_dicts(doc, page_id) {
-        let xobj_dict = match res.get(b"XObject") {
-            Ok(Object::Reference(id)) => doc.get_dictionary(*id).ok(),
-            Ok(Object::Dictionary(d)) => Some(d),
-            _ => None,
-        };
-        let Some(xobjs) = xobj_dict else {
+        collect_images_from_res_dict(doc, res, &mut out, &mut visited, 0);
+    }
+    out
+}
+
+fn collect_images_from_res_dict(
+    doc: &Document,
+    res: &Dictionary,
+    out: &mut HashMap<String, ObjectId>,
+    visited: &mut std::collections::HashSet<ObjectId>,
+    depth: u8,
+) {
+    if depth > 6 {
+        return;
+    }
+    let xobj_dict = match res.get(b"XObject") {
+        Ok(Object::Reference(id)) => doc.get_dictionary(*id).ok(),
+        Ok(Object::Dictionary(d)) => Some(d),
+        _ => None,
+    };
+    let Some(xobjs) = xobj_dict else {
+        return;
+    };
+    for (k, v) in xobjs.iter() {
+        let Ok(oid) = v.as_reference() else {
             continue;
         };
-        for (k, v) in xobjs.iter() {
-            if let Ok(oid) = v.as_reference() {
-                if let Ok(Object::Stream(s)) = doc.get_object(oid) {
-                    let is_img = s
-                        .dict
-                        .get(b"Subtype")
-                        .ok()
-                        .and_then(|o| o.as_name().ok())
-                        .is_some_and(|n| n == b"Image");
-                    if is_img {
-                        out.entry(String::from_utf8_lossy(k).into_owned()).or_insert(oid);
-                    }
+        let Ok(Object::Stream(s)) = doc.get_object(oid) else {
+            continue;
+        };
+        let subtype = s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok());
+        if subtype == Some(b"Image") {
+            out.entry(String::from_utf8_lossy(k).into_owned()).or_insert(oid);
+        } else if subtype == Some(b"Form") && visited.insert(oid) {
+            if let Ok(form_res) = s.dict.get(b"Resources") {
+                let res_d = match form_res {
+                    Object::Reference(rid) => doc.get_dictionary(*rid).ok(),
+                    Object::Dictionary(d) => Some(d),
+                    _ => None,
+                };
+                if let Some(d) = res_d {
+                    collect_images_from_res_dict(doc, d, out, visited, depth + 1);
                 }
             }
         }
     }
-    out
 }
 
 fn scan_image_placements(doc: &Document, page_id: ObjectId) -> HashMap<String, [f64; 4]> {
@@ -491,6 +571,7 @@ fn decode_stream_to_rgba(
     stream: &lopdf::Stream,
     width: u32,
     height: u32,
+    apply_smask: bool,
 ) -> Result<Vec<u8>> {
     if width == 0 || height == 0 {
         return Err(CoreError::InvalidStructure("image has zero dimensions".into()));
@@ -501,14 +582,18 @@ fn decode_stream_to_rgba(
     let cs = describe_color_space(doc, stream.dict.get(b"ColorSpace").ok());
     let px_count = (width as usize) * (height as usize);
 
-    let alpha: Option<Vec<u8>> = stream
-        .dict
-        .get(b"SMask")
-        .ok()
-        .and_then(|o| o.as_reference().ok())
-        .and_then(|id| doc.get_object(id).ok())
-        .and_then(|o| o.as_stream().ok())
-        .and_then(|s| s.decompressed_content().ok());
+    let alpha: Option<Vec<u8>> = if apply_smask {
+        stream
+            .dict
+            .get(b"SMask")
+            .ok()
+            .and_then(|o| o.as_reference().ok())
+            .and_then(|id| doc.get_object(id).ok())
+            .and_then(|o| o.as_stream().ok())
+            .and_then(|s| s.decompressed_content().ok())
+    } else {
+        None
+    };
 
     let mut rgba = vec![255u8; px_count * 4];
     if cs.contains("Gray") && raw.len() >= px_count {

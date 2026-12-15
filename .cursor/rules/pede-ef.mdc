@@ -1,0 +1,15 @@
+---
+description: "pede-ef Rust workspace architecture, fast test loop, and critical UI/PDFium invariants"
+alwaysApply: true
+---
+
+# pede-ef Agent Context
+
+Read `AGENTS.md` (and `docs/ARCHITECTURE.md` / `docs/MCP_AGENT_GUIDE.md` when touching engine/MCP) before broad searches.
+
+- **Crate graph**: `pede-ef-app` -> (`pede-ef-ui`, `pede-ef-mcp`); `ui` -> (`render`, `core`, `plugin-api`); `mcp` -> (`render`, `core`); `render` -> `core`.
+- **Fast tests**: Run `cargo test -p pede-ef-core`, `cargo test -p pede-ef-render`, `cargo test -p pede-ef-mcp`, or `cargo test -p pede-ef-ui --lib` while iterating, then `cargo test --workspace --locked` with 0 warnings before finishing.
+- **Portability**: Store runtime files relative to `portable_root()`; never write `%APPDATA%` or the Windows Registry.
+- **UI**: Add vector icons in `crates/pede-ef-ui/src/icons.rs` (`IconKind`) instead of Unicode emojis/symbols; use `egui 0.38` `ColorImage::resolution()` and `TextureHandle::resolution_vec2()`. Handle `Ctrl+C/X/V` via `egui::Event::Copy/Cut/Paste` in `app.rs`.
+- **PDFium invariants**: Capture `t_obj.text()` before `remove_object_at_index(0)`; transform clip paths (`transform_clip_paths_raw`) during `transform_page_objects`; preserve `SavedObjPaint` across `reorder_page_objects` and `change_text_objects_font`.
+- **Dual toolchain**: Keep FFI and dependencies compatible with both `windows-msvc` (CI `--locked`) and `windows-gnu`.

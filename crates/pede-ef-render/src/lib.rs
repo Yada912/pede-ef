@@ -1,11 +1,21 @@
 pub mod cache;
 pub mod fallback;
+pub mod glyph_atlas;
+pub mod glyph_font;
 pub mod ocr;
 pub mod worker;
 
 pub use cache::{CacheStats, CachedFrame, RenderCache, TileCacheKey};
+pub use glyph_atlas::{
+    build_glyph_atlas_from_ocr, clone_background_patch_for_rect, render_atlas_text_to_png,
+    CroppedGlyphSprite, ScannedGlyphAtlas,
+};
+pub use glyph_font::{
+    extract_char_bitmaps_from_ocr, generate_scanned_glyph_ttf, BinaryGlyph, SynthesizedFont,
+};
 pub use ocr::{
-    arrange_and_style_ocr_blocks, available_ocr_languages, infer_ocr_font_name, OcrOptions,
+    arrange_and_style_ocr_blocks, available_ocr_languages, infer_ocr_font_name,
+    suggest_similar_fonts, BoxOcrResult, BoxOcrWord, OcrAtlasFieldMeta, OcrMode, OcrOptions,
     OcrPageReport, OcrTextBlock, OcrWordBox, RawOcrLine,
 };
 pub use worker::{RenderJob, RenderOutput, RenderWorker};
@@ -99,25 +109,30 @@ impl PageImageFormat {
 
 pub fn pick_builtin_pdfium_font(doc: &mut PdfDocument<'_>, name: &str) -> PdfFontToken {
     let l = name.to_ascii_lowercase();
+    let bold = l.contains("bold");
+    let italic = l.contains("italic") || l.contains("oblique");
     let fm = doc.fonts_mut();
     if l.contains("courier") || l.contains("mono") || l.contains("consolas") {
-        if l.contains("bold") {
-            fm.courier_bold()
-        } else {
-            fm.courier()
+        match (bold, italic) {
+            (true, true) => fm.courier_bold_oblique(),
+            (true, false) => fm.courier_bold(),
+            (false, true) => fm.courier_oblique(),
+            (false, false) => fm.courier(),
         }
-    } else if l.contains("times") || l.contains("serif") || l.contains("georgia") {
-        if l.contains("bold") {
-            fm.times_bold()
-        } else {
-            fm.times_roman()
+    } else if l.contains("times") || l.contains("serif") || l.contains("georgia") || l.contains("cambria") || l.contains("garamond") {
+        match (bold, italic) {
+            (true, true) => fm.times_bold_italic(),
+            (true, false) => fm.times_bold(),
+            (false, true) => fm.times_italic(),
+            (false, false) => fm.times_roman(),
         }
-    } else if l.contains("bold") {
-        fm.helvetica_bold()
-    } else if l.contains("oblique") || l.contains("italic") {
-        fm.helvetica_oblique()
     } else {
-        fm.helvetica()
+        match (bold, italic) {
+            (true, true) => fm.helvetica_bold_oblique(),
+            (true, false) => fm.helvetica_bold(),
+            (false, true) => fm.helvetica_oblique(),
+            (false, false) => fm.helvetica(),
+        }
     }
 }
 
@@ -218,9 +233,50 @@ pub struct ObjectStyleUpdate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShapeKind {
     Rect,
+    RoundedRect,
     Ellipse,
+    Triangle,
+    Diamond,
+    Pentagon,
+    Hexagon,
+    Star,
     Line,
     Arrow,
+    DoubleArrow,
+}
+
+impl ShapeKind {
+    pub fn all() -> &'static [ShapeKind] {
+        &[
+            ShapeKind::Rect,
+            ShapeKind::RoundedRect,
+            ShapeKind::Ellipse,
+            ShapeKind::Triangle,
+            ShapeKind::Diamond,
+            ShapeKind::Pentagon,
+            ShapeKind::Hexagon,
+            ShapeKind::Star,
+            ShapeKind::Line,
+            ShapeKind::Arrow,
+            ShapeKind::DoubleArrow,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShapeKind::Rect => "Rectangle",
+            ShapeKind::RoundedRect => "Rounded",
+            ShapeKind::Ellipse => "Ellipse",
+            ShapeKind::Triangle => "Triangle",
+            ShapeKind::Diamond => "Diamond",
+            ShapeKind::Pentagon => "Pentagon",
+            ShapeKind::Hexagon => "Hexagon",
+            ShapeKind::Star => "Star",
+            ShapeKind::Line => "Line",
+            ShapeKind::Arrow => "Arrow",
+            ShapeKind::DoubleArrow => "2-Way Arrow",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +289,28 @@ pub struct ShapeSpec {
     pub fill_rgba: Option<[u8; 4]>,
     pub stroke_rgba: Option<[u8; 4]>,
     pub stroke_width_pt: f32,
+    #[serde(default)]
+    pub corner_radius_pt: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageExtractMode {
+    /// Original embedded stream bytes (JPEG/JP2) or unmasked raw image PNG.
+    RawOriginal,
+    /// Processed RGBA PNG with PDF transparency (`/SMask`) preserved.
+    ProcessedTransparent,
+    /// Processed RGB PNG flattened onto opaque white background.
+    ProcessedWhiteBg,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedVisualImage {
+    pub bytes: Vec<u8>,
+    pub extension: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub has_transparency: bool,
+    pub filters: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -289,6 +367,10 @@ pub enum RenderError {
 static PDFIUM_INIT: OnceLock<Option<String>> = OnceLock::new();
 static PDFIUM_INSTANCE: OnceLock<Mutex<Pdfium>> = OnceLock::new();
 
+struct SendRawBindings(Box<dyn PdfiumLibraryBindings>);
+unsafe impl Send for SendRawBindings {}
+static PDFIUM_RAW: OnceLock<Mutex<SendRawBindings>> = OnceLock::new();
+
 pub struct HybridRenderer {
     pdfium_available: bool,
     pdfium_path: Option<String>,
@@ -300,12 +382,18 @@ impl HybridRenderer {
             for candidate in candidate_pdfium_paths() {
                 if candidate.is_file() {
                     if let Ok(bindings) = Pdfium::bind_to_library(&candidate) {
+                        if let Ok(raw_b) = Pdfium::bind_to_library(&candidate) {
+                            let _ = PDFIUM_RAW.set(Mutex::new(SendRawBindings(raw_b)));
+                        }
                         let _ = PDFIUM_INSTANCE.set(Mutex::new(Pdfium::new(bindings)));
                         return Some(candidate.to_string_lossy().into_owned());
                     }
                 }
             }
             if let Ok(bindings) = Pdfium::bind_to_system_library() {
+                if let Ok(raw_b) = Pdfium::bind_to_system_library() {
+                    let _ = PDFIUM_RAW.set(Mutex::new(SendRawBindings(raw_b)));
+                }
                 let _ = PDFIUM_INSTANCE.set(Mutex::new(Pdfium::new(bindings)));
                 return Some("system pdfium".to_string());
             }
@@ -410,8 +498,12 @@ impl HybridRenderer {
             if let Ok(pdfium) = lock.lock() {
                 if let Ok(doc) = pdfium.load_pdf_from_byte_slice(pdf_bytes, None) {
                     if let Ok(page) = doc.pages().get(page_index as PdfPageIndex) {
+                        let pw = page.width().value.max(1.0);
+                        let ph = page.height().value.max(1.0);
+                        let scale = (max_px.clamp(32, 512) as f32) / pw.max(ph);
                         let cfg = PdfRenderConfig::new()
-                            .thumbnail(max_px.clamp(32, 512) as i32)
+                            .set_target_width((pw * scale).round().max(1.0) as i32)
+                            .set_target_height((ph * scale).round().max(1.0) as i32)
                             .set_reverse_byte_order(true);
                         if let Ok(bitmap) = page.render_with_config(&cfg) {
                             let rgba = bitmap.as_raw_bytes();
@@ -811,6 +903,7 @@ impl HybridRenderer {
             return Err(RenderError::Render("No target objects provided".into()));
         }
 
+        let mut clip_ops: Vec<(usize, Vec<[f64; 6]>)> = Vec::new();
         {
             let mut page = doc
                 .pages_mut()
@@ -874,6 +967,8 @@ impl HybridRenderer {
                         .objects_mut()
                         .get(idx as PdfPageObjectIndex)
                         .map_err(|e| RenderError::Render(format!("Object {idx} not found: {e}")))?;
+                    let had_clip = obj.get_clip_path().is_some();
+                    let mut mats: Vec<[f64; 6]> = Vec::new();
                     let ocx = bx + bw * 0.5;
                     let ocy = by + bh * 0.5;
 
@@ -881,6 +976,9 @@ impl HybridRenderer {
                         ObjectTransform::Translate { dx_pt, dy_pt } => {
                             obj.translate(PdfPoints::new(dx_pt as f32), PdfPoints::new(dy_pt as f32))
                                 .map_err(|e| RenderError::Render(format!("Translate failed: {e}")))?;
+                            if had_clip {
+                                mats.push([1.0, 0.0, 0.0, 1.0, dx_pt, dy_pt]);
+                            }
                         }
                         ObjectTransform::Align(edge) => {
                             let (dx, dy) = match edge {
@@ -893,35 +991,64 @@ impl HybridRenderer {
                             };
                             obj.translate(PdfPoints::new(dx as f32), PdfPoints::new(dy as f32))
                                 .map_err(|e| RenderError::Render(format!("Align translate failed: {e}")))?;
+                            if had_clip {
+                                mats.push([1.0, 0.0, 0.0, 1.0, dx, dy]);
+                            }
                         }
                         ObjectTransform::Scale { sx, sy } => {
                             let sx = sx.max(0.05);
                             let sy = sy.max(0.05);
                             obj.scale(sx, sy)
                                 .map_err(|e| RenderError::Render(format!("Scale failed: {e}")))?;
+                            if had_clip {
+                                mats.push([sx as f64, 0.0, 0.0, sy as f64, 0.0, 0.0]);
+                            }
                             let target_cx = ucx + (ocx - ucx) * sx as f64;
                             let target_cy = ucy + (ocy - ucy) * sy as f64;
-                            recenter_object(&mut obj, target_cx, target_cy);
+                            let (rdx, rdy) = recenter_object(&mut obj, target_cx, target_cy);
+                            if had_clip && (rdx.abs() > 1e-6 || rdy.abs() > 1e-6) {
+                                mats.push([1.0, 0.0, 0.0, 1.0, rdx, rdy]);
+                            }
                         }
                         ObjectTransform::RotateDeg(deg) => {
                             obj.rotate_clockwise_degrees(deg)
                                 .map_err(|e| RenderError::Render(format!("Rotate failed: {e}")))?;
                             let rad = -(deg as f64).to_radians();
+                            if had_clip {
+                                let c = rad.cos();
+                                let s = rad.sin();
+                                mats.push([c, s, -s, c, 0.0, 0.0]);
+                            }
                             let dx = ocx - ucx;
                             let dy = ocy - ucy;
                             let target_cx = ucx + dx * rad.cos() - dy * rad.sin();
                             let target_cy = ucy + dx * rad.sin() + dy * rad.cos();
-                            recenter_object(&mut obj, target_cx, target_cy);
+                            let (rdx, rdy) = recenter_object(&mut obj, target_cx, target_cy);
+                            if had_clip && (rdx.abs() > 1e-6 || rdy.abs() > 1e-6) {
+                                mats.push([1.0, 0.0, 0.0, 1.0, rdx, rdy]);
+                            }
                         }
                         ObjectTransform::FlipHorizontal => {
                             obj.flip_horizontally()
                                 .map_err(|e| RenderError::Render(format!("Flip H failed: {e}")))?;
-                            recenter_object(&mut obj, 2.0 * ucx - ocx, ocy);
+                            if had_clip {
+                                mats.push([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                            }
+                            let (rdx, rdy) = recenter_object(&mut obj, 2.0 * ucx - ocx, ocy);
+                            if had_clip && (rdx.abs() > 1e-6 || rdy.abs() > 1e-6) {
+                                mats.push([1.0, 0.0, 0.0, 1.0, rdx, rdy]);
+                            }
                         }
                         ObjectTransform::FlipVertical => {
                             obj.flip_vertically()
                                 .map_err(|e| RenderError::Render(format!("Flip V failed: {e}")))?;
-                            recenter_object(&mut obj, ocx, 2.0 * ucy - ocy);
+                            if had_clip {
+                                mats.push([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+                            }
+                            let (rdx, rdy) = recenter_object(&mut obj, ocx, 2.0 * ucy - ocy);
+                            if had_clip && (rdx.abs() > 1e-6 || rdy.abs() > 1e-6) {
+                                mats.push([1.0, 0.0, 0.0, 1.0, rdx, rdy]);
+                            }
                         }
                         ObjectTransform::SetBounds {
                             x_pt,
@@ -934,6 +1061,9 @@ impl HybridRenderer {
                             if (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3 {
                                 obj.scale(sx, sy)
                                     .map_err(|e| RenderError::Render(format!("SetBounds scale failed: {e}")))?;
+                                if had_clip {
+                                    mats.push([sx as f64, 0.0, 0.0, sy as f64, 0.0, 0.0]);
+                                }
                             }
                             if let Ok(after) = obj.bounds().map(|q| q.to_rect()) {
                                 let target_x = x_pt + (bx - ux) * sx as f64;
@@ -942,9 +1072,15 @@ impl HybridRenderer {
                                 let dy = target_y - after.bottom().value as f64;
                                 obj.translate(PdfPoints::new(dx as f32), PdfPoints::new(dy as f32))
                                     .map_err(|e| RenderError::Render(format!("SetBounds translate failed: {e}")))?;
+                                if had_clip && (dx.abs() > 1e-6 || dy.abs() > 1e-6) {
+                                    mats.push([1.0, 0.0, 0.0, 1.0, dx, dy]);
+                                }
                             }
                         }
                         ObjectTransform::Delete => unreachable!(),
+                    }
+                    if had_clip && !mats.is_empty() {
+                        clip_ops.push((idx, mats));
                     }
                 }
             }
@@ -953,8 +1089,23 @@ impl HybridRenderer {
                 .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
         }
 
-        doc.save_to_bytes()
-            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+        let bytes = doc
+            .save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))?;
+        drop(doc);
+
+        if !clip_ops.is_empty() {
+            if let Some(raw_lock) = PDFIUM_RAW.get() {
+                if let Ok(raw) = raw_lock.lock() {
+                    if let Ok(fixed) =
+                        transform_clip_paths_raw(raw.0.as_ref(), &bytes, page_index, &clip_ops)
+                    {
+                        return Ok(fixed);
+                    }
+                }
+            }
+        }
+        Ok(bytes)
     }
 
     /// Update fill color, stroke color, stroke width, draw flags, or font size
@@ -1093,12 +1244,121 @@ impl HybridRenderer {
                         .create_path_object_rect(rect, stroke_col, stroke_w, fill_col)
                         .map_err(|e| RenderError::Render(format!("Create rect failed: {e}")))?;
                 }
+                ShapeKind::RoundedRect => {
+                    let w = (x1 - x0).max(1.0);
+                    let h = (y1 - y0).max(1.0);
+                    let r = spec.corner_radius_pt.max(6.0).min(w * 0.45).min(h * 0.45);
+                    let k = r * 0.552_284_7_f32;
+                    let mut path = PdfPagePathObject::new(
+                        &doc,
+                        PdfPoints::new(x0 + r),
+                        PdfPoints::new(y0),
+                        stroke_col,
+                        stroke_w,
+                        fill_col,
+                    )
+                    .map_err(|e| RenderError::Render(format!("Create rounded rect failed: {e}")))?;
+                    let _ = path.line_to(PdfPoints::new(x1 - r), PdfPoints::new(y0));
+                    let _ = path.bezier_to(
+                        PdfPoints::new(x1),
+                        PdfPoints::new(y0 + r),
+                        PdfPoints::new(x1 - r + k),
+                        PdfPoints::new(y0),
+                        PdfPoints::new(x1),
+                        PdfPoints::new(y0 + r - k),
+                    );
+                    let _ = path.line_to(PdfPoints::new(x1), PdfPoints::new(y1 - r));
+                    let _ = path.bezier_to(
+                        PdfPoints::new(x1 - r),
+                        PdfPoints::new(y1),
+                        PdfPoints::new(x1),
+                        PdfPoints::new(y1 - r + k),
+                        PdfPoints::new(x1 - r + k),
+                        PdfPoints::new(y1),
+                    );
+                    let _ = path.line_to(PdfPoints::new(x0 + r), PdfPoints::new(y1));
+                    let _ = path.bezier_to(
+                        PdfPoints::new(x0),
+                        PdfPoints::new(y1 - r),
+                        PdfPoints::new(x0 + r - k),
+                        PdfPoints::new(y1),
+                        PdfPoints::new(x0),
+                        PdfPoints::new(y1 - r + k),
+                    );
+                    let _ = path.line_to(PdfPoints::new(x0), PdfPoints::new(y0 + r));
+                    let _ = path.bezier_to(
+                        PdfPoints::new(x0 + r),
+                        PdfPoints::new(y0),
+                        PdfPoints::new(x0),
+                        PdfPoints::new(y0 + r - k),
+                        PdfPoints::new(x0 + r - k),
+                        PdfPoints::new(y0),
+                    );
+                    let _ = path.close_path();
+                    page.objects_mut()
+                        .add_path_object(path)
+                        .map_err(|e| RenderError::Render(format!("Add rounded rect failed: {e}")))?;
+                }
                 ShapeKind::Ellipse => {
                     page.objects_mut()
                         .create_path_object_ellipse(rect, stroke_col, stroke_w, fill_col)
                         .map_err(|e| RenderError::Render(format!("Create ellipse failed: {e}")))?;
                 }
-                ShapeKind::Line | ShapeKind::Arrow => {
+                ShapeKind::Triangle
+                | ShapeKind::Diamond
+                | ShapeKind::Pentagon
+                | ShapeKind::Hexagon
+                | ShapeKind::Star => {
+                    let cx = (x0 + x1) * 0.5;
+                    let cy = (y0 + y1) * 0.5;
+                    let rx = ((x1 - x0) * 0.5).max(1.0);
+                    let ry = ((y1 - y0) * 0.5).max(1.0);
+                    let pts: Vec<(f32, f32)> = match spec.kind {
+                        ShapeKind::Triangle => vec![(cx, y1), (x1, y0), (x0, y0)],
+                        ShapeKind::Diamond => vec![(cx, y1), (x1, cy), (cx, y0), (x0, cy)],
+                        ShapeKind::Pentagon => (0..5)
+                            .map(|i| {
+                                let a = std::f32::consts::FRAC_PI_2
+                                    + (i as f32) * std::f32::consts::TAU / 5.0;
+                                (cx + rx * a.cos(), cy + ry * a.sin())
+                            })
+                            .collect(),
+                        ShapeKind::Hexagon => (0..6)
+                            .map(|i| {
+                                let a = (i as f32) * std::f32::consts::TAU / 6.0;
+                                (cx + rx * a.cos(), cy + ry * a.sin())
+                            })
+                            .collect(),
+                        ShapeKind::Star => (0..10)
+                            .map(|i| {
+                                let a = std::f32::consts::FRAC_PI_2
+                                    + (i as f32) * std::f32::consts::TAU / 10.0;
+                                let scale = if i % 2 == 0 { 1.0 } else { 0.42 };
+                                (cx + rx * scale * a.cos(), cy + ry * scale * a.sin())
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if let Some(&(sx, sy)) = pts.first() {
+                        let mut path = PdfPagePathObject::new(
+                            &doc,
+                            PdfPoints::new(sx),
+                            PdfPoints::new(sy),
+                            stroke_col,
+                            stroke_w,
+                            fill_col,
+                        )
+                        .map_err(|e| RenderError::Render(format!("Create polygon failed: {e}")))?;
+                        for &(px, py) in &pts[1..] {
+                            let _ = path.line_to(PdfPoints::new(px), PdfPoints::new(py));
+                        }
+                        let _ = path.close_path();
+                        page.objects_mut()
+                            .add_path_object(path)
+                            .map_err(|e| RenderError::Render(format!("Add polygon failed: {e}")))?;
+                    }
+                }
+                ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DoubleArrow => {
                     let sx = spec.x_pt as f32;
                     let sy = spec.y_pt as f32;
                     let ex = (spec.x_pt + spec.width_pt) as f32;
@@ -1117,16 +1377,25 @@ impl HybridRenderer {
                     path.line_to(PdfPoints::new(ex), PdfPoints::new(ey))
                         .map_err(|e| RenderError::Render(format!("Line segment failed: {e}")))?;
 
-                    if spec.kind == ShapeKind::Arrow {
-                        let dx = (ex - sx) as f64;
-                        let dy = (ey - sy) as f64;
-                        let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                        let head = (len * 0.22).clamp(8.0, 22.0);
-                        let angle = dy.atan2(dx);
+                    let dx = (ex - sx) as f64;
+                    let dy = (ey - sy) as f64;
+                    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                    let head = (len * 0.22).clamp(8.0, 22.0);
+                    let angle = dy.atan2(dx);
+                    if matches!(spec.kind, ShapeKind::Arrow | ShapeKind::DoubleArrow) {
                         for delta_ang in [std::f64::consts::PI * 0.82, -std::f64::consts::PI * 0.82] {
                             let ax = ex as f64 + head * (angle + delta_ang).cos();
                             let ay = ey as f64 + head * (angle + delta_ang).sin();
                             let _ = path.move_to(PdfPoints::new(ex), PdfPoints::new(ey));
+                            let _ = path.line_to(PdfPoints::new(ax as f32), PdfPoints::new(ay as f32));
+                        }
+                    }
+                    if spec.kind == ShapeKind::DoubleArrow {
+                        let rev = angle + std::f64::consts::PI;
+                        for delta_ang in [std::f64::consts::PI * 0.82, -std::f64::consts::PI * 0.82] {
+                            let ax = sx as f64 + head * (rev + delta_ang).cos();
+                            let ay = sy as f64 + head * (rev + delta_ang).sin();
+                            let _ = path.move_to(PdfPoints::new(sx), PdfPoints::new(sy));
                             let _ = path.line_to(PdfPoints::new(ax as f32), PdfPoints::new(ay as f32));
                         }
                     }
@@ -1265,7 +1534,10 @@ impl HybridRenderer {
                     }
                 }
                 PdfPageObject::Image(im) => {
-                    if let Ok(dyn_img) = im.get_processed_image(&src_doc) {
+                    if let Ok(dyn_img) = im
+                        .get_processed_image(&src_doc)
+                        .or_else(|_| im.get_raw_image())
+                    {
                         captured.push(CapturedObject::Image {
                             x: bx,
                             y: by,
@@ -1478,19 +1750,28 @@ impl HybridRenderer {
                     new_order.len()
                 )));
             }
-            let mut extracted: Vec<Option<PdfPageObject<'_>>> = Vec::with_capacity(count);
-            for _ in 0..count {
+            let saved_paints: Vec<Option<SavedObjPaint>> = page
+                .objects()
+                .iter()
+                .map(|o| snapshot_obj_paint(&o))
+                .collect();
+            let mut extracted: Vec<Option<(PdfPageObject<'_>, Option<SavedObjPaint>)>> =
+                Vec::with_capacity(count);
+            for i in 0..count {
                 let obj = page
                     .objects_mut()
                     .remove_object_at_index(0)
                     .map_err(|e| RenderError::Render(format!("Layer detach failed: {e}")))?;
-                extracted.push(Some(obj));
+                extracted.push(Some((obj, saved_paints.get(i).and_then(|s| s.clone()))));
             }
             for &orig_idx in new_order {
-                let obj = extracted
+                let (mut obj, paint) = extracted
                     .get_mut(orig_idx)
                     .and_then(|slot| slot.take())
                     .ok_or_else(|| RenderError::Render(format!("Duplicate/invalid layer index {orig_idx}")))?;
+                if let Some(p) = paint {
+                    restore_obj_paint(&mut obj, &p);
+                }
                 page.objects_mut()
                     .add_object(obj)
                     .map_err(|e| RenderError::Render(format!("Layer attach failed: {e}")))?;
@@ -1574,6 +1855,348 @@ impl HybridRenderer {
         pede_ef_core::atomic_write(out_path, &bytes)?;
         Ok(len)
     }
+
+    /// Change the font of one or more selected text objects to a standard PDF font or an embedded
+    /// TrueType font (system font or synthesized OCR glyph font), preserving text, bounds, color, and Z-order.
+    pub fn change_text_objects_font(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_indices: &[usize],
+        font_name: &str,
+        custom_ttf_bytes: Option<&[u8]>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for font switching".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let mut doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        let unique: BTreeSet<usize> = object_indices.iter().copied().collect();
+        if unique.is_empty() {
+            return Err(RenderError::Render("No target text objects provided".into()));
+        }
+
+        let tok = if let Some(ttf) = custom_ttf_bytes {
+            doc.fonts_mut()
+                .load_true_type_from_bytes(ttf, false)
+                .or_else(|_| doc.fonts_mut().load_true_type_from_bytes(ttf, true))
+                .unwrap_or_else(|_| pick_builtin_pdfium_font(&mut doc, font_name))
+        } else {
+            pick_builtin_pdfium_font(&mut doc, font_name)
+        };
+
+        {
+            let mut page = doc
+                .pages()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            let count = page.objects().len();
+
+            // Capture text string, font size, colors, and bounds WHILE still attached to `page`
+            // (PDFium requires an active text page handle for `FPDFTextObj_GetText`).
+            let mut captured: std::collections::BTreeMap<
+                usize,
+                (String, f32, Option<PdfColor>, Option<PdfColor>, Option<PdfRect>),
+            > = std::collections::BTreeMap::new();
+            for (idx, obj) in page.objects().iter().enumerate() {
+                if !unique.contains(&idx) {
+                    continue;
+                }
+                if let Some(t_obj) = obj.as_text_object() {
+                    let text = t_obj.text();
+                    if !text.is_empty() {
+                        let font_sz = t_obj.scaled_font_size().value.max(4.0);
+                        let fill = obj.fill_color().ok();
+                        let stroke = obj.stroke_color().ok();
+                        let bounds = obj.bounds().ok().map(|q| q.to_rect());
+                        captured.insert(idx, (text, font_sz, fill, stroke, bounds));
+                    }
+                }
+            }
+
+            let saved_paints: Vec<Option<SavedObjPaint>> = page
+                .objects()
+                .iter()
+                .map(|o| snapshot_obj_paint(&o))
+                .collect();
+            let mut drained: Vec<(PdfPageObject<'_>, Option<SavedObjPaint>)> =
+                Vec::with_capacity(count);
+            for i in 0..count {
+                if let Ok(obj) = page.objects_mut().remove_object_at_index(0) {
+                    drained.push((obj, saved_paints.get(i).and_then(|s| s.clone())));
+                }
+            }
+
+            for (idx, (mut obj, paint)) in drained.into_iter().enumerate() {
+                if let Some((text, font_sz, fill, stroke, bounds)) = captured.remove(&idx) {
+                    let bx = bounds.as_ref().map(|r| r.left().value).unwrap_or(72.0);
+                    let by = bounds.as_ref().map(|r| r.bottom().value).unwrap_or(720.0);
+                    drop(obj);
+                    if let Ok(mut new_t) = page.objects_mut().create_text_object(
+                        PdfPoints::new(bx),
+                        PdfPoints::new(by),
+                        &text,
+                        tok,
+                        PdfPoints::new(font_sz),
+                    ) {
+                        if let Some(fc) = fill {
+                            let _ = new_t.set_fill_color(fc);
+                        }
+                        if let Some(sc) = stroke {
+                            let _ = new_t.set_stroke_color(sc);
+                        }
+                        if let Some(orig) = bounds {
+                            if let Ok(cur) = new_t.bounds().map(|q| q.to_rect()) {
+                                let _ = new_t.translate(
+                                    PdfPoints::new(orig.left().value - cur.left().value),
+                                    PdfPoints::new(orig.bottom().value - cur.bottom().value),
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(p) = paint {
+                    restore_obj_paint(&mut obj, &p);
+                }
+                let _ = page.objects_mut().add_object(obj);
+            }
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
+
+    /// Extract a selected visual image directly by object index in Raw, Transparent PNG, or White-BG PNG mode.
+    pub fn extract_visual_image(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_index: usize,
+        mode: ImageExtractMode,
+    ) -> Result<ExtractedVisualImage, RenderError> {
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for visual image extraction".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+        let page = doc
+            .pages()
+            .get(page_index as PdfPageIndex)
+            .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+        let obj = page
+            .objects()
+            .get(object_index as PdfPageObjectIndex)
+            .map_err(|e| RenderError::Render(format!("Object {object_index} not found: {e}")))?;
+        let im = obj
+            .as_image_object()
+            .ok_or_else(|| RenderError::Render(format!("Object {object_index} is not an image")))?;
+
+        let filters: String = im
+            .filters()
+            .iter()
+            .map(|f| f.name().to_string())
+            .collect::<Vec<_>>()
+            .join("+");
+        let w = im.width().map(|p| p.max(0) as u32).unwrap_or(0);
+        let h = im.height().map(|p| p.max(0) as u32).unwrap_or(0);
+
+        if mode == ImageExtractMode::RawOriginal {
+            if filters.contains("DCTDecode") {
+                if let Ok(raw) = im.get_raw_image_data() {
+                    if !raw.is_empty() {
+                        return Ok(ExtractedVisualImage {
+                            bytes: raw,
+                            extension: "jpg",
+                            width: w,
+                            height: h,
+                            has_transparency: false,
+                            filters,
+                        });
+                    }
+                }
+            }
+            if filters.contains("JPXDecode") {
+                if let Ok(raw) = im.get_raw_image_data() {
+                    if !raw.is_empty() {
+                        return Ok(ExtractedVisualImage {
+                            bytes: raw,
+                            extension: "jp2",
+                            width: w,
+                            height: h,
+                            has_transparency: false,
+                            filters,
+                        });
+                    }
+                }
+            }
+            let raw_img = im
+                .get_raw_image()
+                .or_else(|_| im.get_processed_image(&doc))
+                .map_err(|e| RenderError::Render(format!("Raw image decode failed: {e}")))?;
+            let (rw, rh) = (raw_img.width(), raw_img.height());
+            let mut out = std::io::Cursor::new(Vec::new());
+            raw_img
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|e| RenderError::Render(format!("PNG encode failed: {e}")))?;
+            return Ok(ExtractedVisualImage {
+                bytes: out.into_inner(),
+                extension: "png",
+                width: rw,
+                height: rh,
+                has_transparency: raw_img.color().has_alpha(),
+                filters,
+            });
+        }
+
+        let proc_img = im
+            .get_processed_image(&doc)
+            .or_else(|_| im.get_raw_image())
+            .map_err(|e| RenderError::Render(format!("Image decode failed: {e}")))?;
+        let rgba = proc_img.to_rgba8();
+        let (pw, ph) = rgba.dimensions();
+        let has_trans = rgba.pixels().any(|p| p.0[3] < 250);
+
+        let mut out = std::io::Cursor::new(Vec::new());
+        if mode == ImageExtractMode::ProcessedWhiteBg {
+            let mut rgb = image::RgbImage::new(pw, ph);
+            for (x, y, p) in rgba.enumerate_pixels() {
+                let a = p.0[3] as f32 / 255.0;
+                let inv = 1.0 - a;
+                rgb.put_pixel(
+                    x,
+                    y,
+                    image::Rgb([
+                        (p.0[0] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                        (p.0[1] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                        (p.0[2] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                    ]),
+                );
+            }
+            image::DynamicImage::ImageRgb8(rgb)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|e| RenderError::Render(format!("PNG encode failed: {e}")))?;
+        } else {
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|e| RenderError::Render(format!("PNG encode failed: {e}")))?;
+        }
+
+        Ok(ExtractedVisualImage {
+            bytes: out.into_inner(),
+            extension: "png",
+            width: pw,
+            height: ph,
+            has_transparency: has_trans && mode != ImageExtractMode::ProcessedWhiteBg,
+            filters,
+        })
+    }
+
+    /// Render a PDF page region `[x_pt, y_pt, width_pt, height_pt]` into an image (used for QR/barcode & region OCR).
+    pub fn render_region_image(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        crop_pt: [f64; 4],
+        dpi: u32,
+    ) -> Result<image::DynamicImage, RenderError> {
+        let frame = self.render_page_at_dpi(pdf_bytes, page_index, dpi.clamp(96, 400), false)?;
+        let loaded_doc = Document::load_mem(pdf_bytes).map_err(pede_ef_core::CoreError::from)?;
+        let pid = pede_ef_core::ops::page_id_at(&loaded_doc, page_index)?;
+        let [mx0, my0, mx1, my1] = pede_ef_core::ops::page_media_box(&loaded_doc, pid);
+        let page_w_pt = (mx1 - mx0).abs().max(1.0);
+        let page_h_pt = (my1 - my0).abs().max(1.0);
+        let [cx, cy, cw, ch] = crop_pt;
+        let fw = frame.width as f64;
+        let fh = frame.height as f64;
+        let pad_pt = 4.0;
+        let px0 = ((((cx - pad_pt) - mx0.min(mx1)) / page_w_pt) * fw)
+            .floor()
+            .clamp(0.0, fw - 2.0) as u32;
+        let px1 = ((((cx + cw + pad_pt) - mx0.min(mx1)) / page_w_pt) * fw)
+            .ceil()
+            .clamp((px0 + 1) as f64, fw) as u32;
+        let py0 = ((1.0 - ((cy + ch + pad_pt) - my0.min(my1)) / page_h_pt) * fh)
+            .floor()
+            .clamp(0.0, fh - 2.0) as u32;
+        let py1 = ((1.0 - ((cy - pad_pt) - my0.min(my1)) / page_h_pt) * fh)
+            .ceil()
+            .clamp((py0 + 1) as f64, fh) as u32;
+        let full = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+            .ok_or_else(|| RenderError::Render("Invalid RGBA frame".into()))?;
+        Ok(image::DynamicImage::ImageRgba8(full).crop_imm(
+            px0,
+            py0,
+            (px1 - px0).max(2),
+            (py1 - py0).max(2),
+        ))
+    }
+
+    pub fn scan_region_codes(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        crop_pt: [f64; 4],
+        dpi: u32,
+    ) -> Result<Vec<pede_ef_core::ops::codes::DecodedCode>, RenderError> {
+        let im = self.render_region_image(pdf_bytes, page_index, crop_pt, dpi)?;
+        Ok(pede_ef_core::ops::codes::scan_codes_in_image(&im))
+    }
+
+    /// Replace an existing image object in place with a new image while preserving its exact bounding box.
+    pub fn replace_image_object(
+        &self,
+        pdf_bytes: &[u8],
+        page_index: usize,
+        object_index: usize,
+        replacement_bytes: &[u8],
+    ) -> Result<Vec<u8>, RenderError> {
+        let replacement = image::load_from_memory(replacement_bytes)
+            .map_err(|e| RenderError::Render(format!("Invalid replacement image: {e}")))?;
+        let mutex = PDFIUM_INSTANCE
+            .get()
+            .filter(|_| self.pdfium_available)
+            .ok_or_else(|| RenderError::Render("PDFium runtime required for image replacement".into()))?;
+        let pdfium = mutex
+            .lock()
+            .map_err(|_| RenderError::Render("PDFium mutex poisoned".into()))?;
+        let doc = pdfium
+            .load_pdf_from_byte_slice(pdf_bytes, None)
+            .map_err(|e| RenderError::Render(format!("PDFium load error: {e}")))?;
+
+        {
+            let mut page = doc
+                .pages()
+                .get(page_index as PdfPageIndex)
+                .map_err(|e| RenderError::Render(format!("Page load error: {e}")))?;
+            let mut obj = page
+                .objects_mut()
+                .get(object_index as PdfPageObjectIndex)
+                .map_err(|e| RenderError::Render(format!("Object {object_index} not found: {e}")))?;
+            let im = obj
+                .as_image_object_mut()
+                .ok_or_else(|| RenderError::Render(format!("Object {object_index} is not an image")))?;
+            im.set_image(&replacement)
+                .map_err(|e| RenderError::Render(format!("Replace image failed: {e}")))?;
+            page.regenerate_content()
+                .map_err(|e| RenderError::Render(format!("Content regeneration failed: {e}")))?;
+        }
+        doc.save_to_bytes()
+            .map_err(|e| RenderError::Render(format!("PDFium save failed: {e}")))
+    }
 }
 
 fn fnv1a_sample_hash(data: &[u8]) -> u64 {
@@ -1604,15 +2227,179 @@ impl Default for HybridRenderer {
     }
 }
 
-fn recenter_object(obj: &mut PdfPageObject<'_>, target_cx: f64, target_cy: f64) {
+#[derive(Clone)]
+struct SavedObjPaint {
+    is_path: bool,
+    fill_color: Option<PdfColor>,
+    stroke_color: Option<PdfColor>,
+    stroke_width: Option<PdfPoints>,
+    fill_mode: Option<PdfPathFillMode>,
+    is_stroked: Option<bool>,
+}
+
+fn snapshot_obj_paint(obj: &PdfPageObject<'_>) -> Option<SavedObjPaint> {
+    match obj {
+        PdfPageObject::Text(t) => {
+            let mode = t.render_mode();
+            let wants_fill = matches!(
+                mode,
+                PdfPageTextRenderMode::FilledUnstroked
+                    | PdfPageTextRenderMode::FilledThenStroked
+                    | PdfPageTextRenderMode::FilledUnstrokedClipping
+                    | PdfPageTextRenderMode::FilledThenStrokedClipping
+            );
+            let wants_stroke = matches!(
+                mode,
+                PdfPageTextRenderMode::StrokedUnfilled
+                    | PdfPageTextRenderMode::FilledThenStroked
+                    | PdfPageTextRenderMode::StrokedUnfilledClipping
+                    | PdfPageTextRenderMode::FilledThenStrokedClipping
+            );
+            Some(SavedObjPaint {
+                is_path: false,
+                fill_color: if wants_fill { obj.fill_color().ok() } else { None },
+                stroke_color: if wants_stroke { obj.stroke_color().ok() } else { None },
+                stroke_width: if wants_stroke { obj.stroke_width().ok() } else { None },
+                fill_mode: None,
+                is_stroked: None,
+            })
+        }
+        PdfPageObject::Path(p) => {
+            let fill_mode = p.fill_mode().ok();
+            let is_stroked = p.is_stroked().ok();
+            let has_fill = fill_mode.is_some_and(|m| !matches!(m, PdfPathFillMode::None));
+            Some(SavedObjPaint {
+                is_path: true,
+                fill_color: if has_fill { obj.fill_color().ok() } else { None },
+                stroke_color: if is_stroked == Some(true) {
+                    obj.stroke_color().ok()
+                } else {
+                    None
+                },
+                stroke_width: if is_stroked == Some(true) {
+                    obj.stroke_width().ok()
+                } else {
+                    None
+                },
+                fill_mode,
+                is_stroked,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn restore_obj_paint(obj: &mut PdfPageObject<'_>, p: &SavedObjPaint) {
+    if p.is_path {
+        if let Some(path) = obj.as_path_object_mut() {
+            if let (Some(fm), Some(st)) = (p.fill_mode, p.is_stroked) {
+                let _ = path.set_fill_and_stroke_mode(fm, st);
+            }
+        }
+    }
+    if let Some(fc) = p.fill_color {
+        let _ = obj.set_fill_color(fc);
+    }
+    if let Some(sc) = p.stroke_color {
+        let _ = obj.set_stroke_color(sc);
+    }
+    if let Some(sw) = p.stroke_width {
+        let _ = obj.set_stroke_width(sw);
+    }
+}
+
+fn transform_clip_paths_raw(
+    raw: &dyn PdfiumLibraryBindings,
+    pdf_bytes: &[u8],
+    page_index: usize,
+    ops: &[(usize, Vec<[f64; 6]>)],
+) -> Result<Vec<u8>, RenderError> {
+    use std::os::raw::{c_int, c_ulong, c_void};
+
+    #[repr(C)]
+    struct VecFileWrite {
+        inner: FPDF_FILEWRITE,
+        buf: Vec<u8>,
+    }
+
+    unsafe extern "C" fn write_block(
+        p_this: *mut FPDF_FILEWRITE,
+        p_data: *const c_void,
+        size: c_ulong,
+    ) -> c_int {
+        if p_this.is_null() || p_data.is_null() {
+            return 0;
+        }
+        unsafe {
+            let state = &mut *(p_this as *mut VecFileWrite);
+            let slice = std::slice::from_raw_parts(p_data as *const u8, size as usize);
+            state.buf.extend_from_slice(slice);
+        }
+        1
+    }
+
+    unsafe {
+        let doc = raw.FPDF_LoadMemDocument(pdf_bytes, None);
+        if doc.is_null() {
+            return Err(RenderError::Render("Raw PDFium load failed".into()));
+        }
+        let page = raw.FPDF_LoadPage(doc, page_index as c_int);
+        if page.is_null() {
+            raw.FPDF_CloseDocument(doc);
+            return Err(RenderError::Render("Raw PDFium page load failed".into()));
+        }
+        let mut any_transformed = false;
+        for (idx, mats) in ops {
+            let obj = raw.FPDFPage_GetObject(page, *idx as c_int);
+            if obj.is_null() {
+                continue;
+            }
+            if raw.FPDFPageObj_GetClipPath(obj).is_null() {
+                continue;
+            }
+            for &[a, b, c, d, e, f] in mats {
+                raw.FPDFPageObj_TransformClipPath(obj, a, b, c, d, e, f);
+                any_transformed = true;
+            }
+        }
+        if !any_transformed {
+            raw.FPDF_ClosePage(page);
+            raw.FPDF_CloseDocument(doc);
+            return Ok(pdf_bytes.to_vec());
+        }
+        let _ = raw.FPDFPage_GenerateContent(page);
+        let mut writer = VecFileWrite {
+            inner: FPDF_FILEWRITE {
+                version: 1,
+                WriteBlock: Some(write_block),
+            },
+            buf: Vec::with_capacity(pdf_bytes.len()),
+        };
+        let ok = raw.FPDF_SaveAsCopy(
+            doc,
+            (&mut writer.inner) as *mut FPDF_FILEWRITE,
+            0 as FPDF_DWORD,
+        );
+        raw.FPDF_ClosePage(page);
+        raw.FPDF_CloseDocument(doc);
+        if raw.is_true(ok) {
+            Ok(writer.buf)
+        } else {
+            Err(RenderError::Render("Raw PDFium clip-path save failed".into()))
+        }
+    }
+}
+
+fn recenter_object(obj: &mut PdfPageObject<'_>, target_cx: f64, target_cy: f64) -> (f64, f64) {
     if let Ok(after) = obj.bounds().map(|q| q.to_rect()) {
         let acx = after.left().value as f64 + after.width().value as f64 * 0.5;
         let acy = after.bottom().value as f64 + after.height().value as f64 * 0.5;
-        let _ = obj.translate(
-            PdfPoints::new((target_cx - acx) as f32),
-            PdfPoints::new((target_cy - acy) as f32),
-        );
+        let dx = target_cx - acx;
+        let dy = target_cy - acy;
+        let _ = obj.translate(PdfPoints::new(dx as f32), PdfPoints::new(dy as f32));
+        return (dx, dy);
     }
+    (0.0, 0.0)
 }
 
 fn candidate_pdfium_paths() -> Vec<PathBuf> {
@@ -1641,4 +2428,47 @@ fn candidate_pdfium_paths() -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_thumbnail_bytes_preserves_landscape_aspect_ratio() {
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mut page = lopdf::Dictionary::new();
+        page.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        page.set("Parent", lopdf::Object::Reference(pages_id));
+        page.set(
+            "MediaBox",
+            lopdf::Object::Array(vec![0.into(), 0.into(), 800.into(), 200.into()]),
+        );
+        let pid = doc.add_object(lopdf::Object::Dictionary(page));
+        let mut pages = lopdf::Dictionary::new();
+        pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(pid)]));
+        pages.set("Count", lopdf::Object::Integer(1));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        let mut cat = lopdf::Dictionary::new();
+        cat.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        cat.set("Pages", lopdf::Object::Reference(pages_id));
+        let cat_id = doc.add_object(lopdf::Object::Dictionary(cat));
+        doc.trailer.set("Root", lopdf::Object::Reference(cat_id));
+
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        let renderer = HybridRenderer::new();
+        let thumb = renderer
+            .render_thumbnail_bytes(&pdf_bytes, 0, 200)
+            .expect("thumbnail should render");
+        assert!(
+            thumb.width > thumb.height * 2,
+            "expected landscape aspect preserved (got {}x{})",
+            thumb.width,
+            thumb.height
+        );
+    }
 }

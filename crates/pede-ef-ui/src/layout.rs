@@ -13,10 +13,21 @@ pub struct PoppedPanelState {
     pub size: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutAction {
+    FocusOrOpen(PanelId),
+    OpenFindWindow,
+    PopOut(PanelId),
+    DockBack(PanelId),
+    DockToolbarEdge(ToolbarEdge),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceLayout {
     pub dock_state: DockState<PanelId>,
     pub popped_out: Vec<PoppedPanelState>,
+    #[serde(default)]
+    pub find_docked_by_user: bool,
 }
 
 impl Default for WorkspaceLayout {
@@ -37,6 +48,7 @@ impl WorkspaceLayout {
             vec![
                 PanelId::Inspector,
                 PanelId::Objects,
+                PanelId::Measurements,
                 PanelId::Clipboard,
                 PanelId::History,
                 PanelId::Fonts,
@@ -47,7 +59,7 @@ impl WorkspaceLayout {
         );
         let [center, _top] = dock_state
             .main_surface_mut()
-            .split_above(center, 0.08, vec![PanelId::Toolbar]);
+            .split_above(center, 0.11, vec![PanelId::Toolbar]);
         let [_center, _bottom] = dock_state
             .main_surface_mut()
             .split_below(center, 0.78, vec![PanelId::Console, PanelId::Mcp]);
@@ -55,6 +67,7 @@ impl WorkspaceLayout {
         Self {
             dock_state,
             popped_out: Vec::new(),
+            find_docked_by_user: false,
         }
     }
 
@@ -66,6 +79,9 @@ impl WorkspaceLayout {
                 }
                 if !layout.is_visible(PanelId::Mcp) {
                     layout.dock_state.push_to_focused_leaf(PanelId::Mcp);
+                }
+                if !layout.is_visible(PanelId::Measurements) {
+                    layout.dock_state.push_to_focused_leaf(PanelId::Measurements);
                 }
                 return layout;
             }
@@ -102,12 +118,16 @@ impl WorkspaceLayout {
         if panel == PanelId::Canvas || self.is_popped_out(panel) {
             return;
         }
+        if panel == PanelId::Find {
+            self.find_docked_by_user = false;
+        }
         if let Some(tab_path) = self.dock_state.find_tab(&panel) {
             self.dock_state.remove_tab(tab_path);
         }
         let default_size = match panel {
             PanelId::Toolbar => [520.0, 74.0],
             PanelId::Console => [680.0, 260.0],
+            PanelId::Find => [440.0, 440.0],
             _ => [360.0, 560.0],
         };
         self.popped_out.push(PoppedPanelState {
@@ -118,8 +138,39 @@ impl WorkspaceLayout {
 
     pub fn dock_back(&mut self, panel: PanelId) {
         self.popped_out.retain(|p| p.panel != panel);
+        if panel == PanelId::Find {
+            self.find_docked_by_user = true;
+        }
         if self.dock_state.find_tab(&panel).is_none() {
             self.dock_state.push_to_focused_leaf(panel);
+        }
+    }
+
+    pub fn open_find_panel(&mut self) {
+        if self.find_docked_by_user && self.dock_state.find_tab(&PanelId::Find).is_some() {
+            self.focus_or_open(PanelId::Find);
+        } else {
+            self.pop_out(PanelId::Find);
+        }
+    }
+
+    pub fn visible_panels(&self) -> std::collections::BTreeSet<PanelId> {
+        let mut set = std::collections::BTreeSet::new();
+        for &p in PanelId::all_dockable() {
+            if self.is_visible(p) {
+                set.insert(p);
+            }
+        }
+        set
+    }
+
+    pub fn apply_action(&mut self, action: LayoutAction) {
+        match action {
+            LayoutAction::FocusOrOpen(p) => self.focus_or_open(p),
+            LayoutAction::OpenFindWindow => self.open_find_panel(),
+            LayoutAction::PopOut(p) => self.pop_out(p),
+            LayoutAction::DockBack(p) => self.dock_back(p),
+            LayoutAction::DockToolbarEdge(edge) => self.dock_toolbar_to_edge(edge),
         }
     }
 
@@ -179,10 +230,15 @@ impl<'a> TabViewer for DockViewer<'a> {
             ui.horizontal(|ui| {
                 ui.strong(tab.title());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("↗ Pop Out")
-                        .on_hover_text("Detach into connected OS window")
-                        .clicked()
+                    if crate::icons::small_icon_button(
+                        ui,
+                        crate::icons::IconKind::PopOut,
+                        "Pop Out",
+                        false,
+                        ui.visuals().selection.stroke.color,
+                        "Detach into connected OS window",
+                    )
+                    .clicked()
                     {
                         self.pop_out_requests.push(*tab);
                     }
@@ -190,11 +246,20 @@ impl<'a> TabViewer for DockViewer<'a> {
             });
             ui.separator();
         }
-        (self.render_panel)(ui, *tab, false);
+        if *tab == PanelId::Canvas {
+            (self.render_panel)(ui, *tab, false);
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("dock_panel_scroll", *tab))
+                .auto_shrink([false, false])
+                .show(ui, |scroll_ui| {
+                    (self.render_panel)(scroll_ui, *tab, false);
+                });
+        }
     }
 
     fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab, _path: NodePath) {
-        if *tab != PanelId::Canvas && ui.button("↗ Pop Out to Native Window").clicked() {
+        if *tab != PanelId::Canvas && ui.button("Pop Out to Native Window").clicked() {
             self.pop_out_requests.push(*tab);
             ui.close();
         }
@@ -253,10 +318,16 @@ pub fn show_dock_area(
     for p in pop_out_requests {
         layout.pop_out(p);
     }
+    for p in close_requests {
+        if p == PanelId::Find {
+            layout.find_docked_by_user = false;
+        }
+    }
 
     // Render popped-out panels as connected native OS windows sharing AppState in the same frame!
     let popped_copy = layout.popped_out.clone();
     let mut dock_back_list = Vec::new();
+    let mut close_popout_list = Vec::new();
     for entry in popped_copy {
         let vp_id = egui::ViewportId::from_hash_of(("pede_ef_popout", entry.panel));
         let builder = egui::ViewportBuilder::default()
@@ -265,24 +336,49 @@ pub fn show_dock_area(
             .with_inner_size(entry.size);
         ui.ctx().show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
             if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
-                dock_back_list.push(entry.panel);
+                if entry.panel == PanelId::Find {
+                    close_popout_list.push(entry.panel);
+                } else {
+                    dock_back_list.push(entry.panel);
+                }
             }
             egui::CentralPanel::default().show(vp_ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(entry.panel.title());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("↙ Dock Back").clicked() {
+                        if crate::icons::small_icon_button(
+                            ui,
+                            crate::icons::IconKind::DockBack,
+                            "Dock Back",
+                            false,
+                            ui.visuals().selection.stroke.color,
+                            "Dock back into main window",
+                        )
+                        .clicked()
+                        {
                             dock_back_list.push(entry.panel);
                         }
                     });
                 });
                 ui.separator();
-                render_panel(ui, entry.panel, true);
+                if entry.panel == PanelId::Canvas {
+                    render_panel(ui, entry.panel, true);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("popout_panel_scroll", entry.panel))
+                        .auto_shrink([false, false])
+                        .show(ui, |scroll_ui| {
+                            render_panel(scroll_ui, entry.panel, true);
+                        });
+                }
             });
         });
     }
 
     for p in dock_back_list {
         layout.dock_back(p);
+    }
+    for p in close_popout_list {
+        layout.popped_out.retain(|e| e.panel != p);
     }
 }

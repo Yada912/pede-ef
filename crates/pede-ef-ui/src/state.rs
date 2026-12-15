@@ -1,13 +1,14 @@
-use crate::layout::WorkspaceLayout;
+use crate::layout::{LayoutAction, ToolbarEdge, WorkspaceLayout};
 use crate::print::PrintDialogState;
 use crate::theme::ThemeManager;
 use eframe::egui;
+use pede_ef_core::ops::codes::DecodedCode;
 use pede_ef_core::ops::export::{save_document_to_bytes, ExportMode};
 use pede_ef_core::ops::fonts::PdfFontInfo;
 use pede_ef_core::ops::fs_props::{
     format_unix_local, read_os_file_properties, OsFileProperties,
 };
-use pede_ef_core::ops::images::{add_image_to_page, ImagePlacement, PdfImageInfo};
+use pede_ef_core::ops::images::{add_image_to_page, extract_image_rgba, ImagePlacement, PdfImageInfo};
 use pede_ef_core::ops::links::PdfLinkInfo;
 use pede_ef_core::ops::metadata::{
     detect_pdf_eof_revisions, read_catalog_attributes, read_metadata, PdfCatalogAttributes,
@@ -18,15 +19,18 @@ use pede_ef_core::ops::sign::{
     list_digital_signatures, read_catalog_signature_perms, CatalogSignaturePerms,
     DigitalSignatureInfo,
 };
+use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
 use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec, TextRunInfo};
-use pede_ef_core::ops::vectors::PdfVectorObject;
+use pede_ef_core::ops::vectors::{export_vector_to_svg, PdfVectorObject};
 use pede_ef_core::ops::watermark::WatermarkAnchor;
 use pede_ef_core::{atomic_write, EditHistory, PdfDocumentHandle, SafeProject};
 use pede_ef_plugin_api::{discover_mods, LoadedMod, PanelId};
 use pede_ef_render::{
-    available_ocr_languages, HybridRenderer, OcrOptions, PageVisualLayout, RenderCache,
-    RenderWorker, ShapeKind, VisualObjectKind, VisualPageObject,
+    available_ocr_languages, AlignEdge, BoxOcrResult, HybridRenderer, OcrAtlasFieldMeta, OcrMode,
+    OcrOptions, PageVisualLayout, RenderCache, RenderWorker, ScannedGlyphAtlas, ShapeKind,
+    VisualObjectKind, VisualPageObject,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -44,6 +48,8 @@ pub enum ActiveTool {
     SelectVector,
     EditLink,
     Sign,
+    Measure,
+    BoxOcr,
 }
 
 impl ActiveTool {
@@ -58,8 +64,160 @@ impl ActiveTool {
             ActiveTool::SelectVector => "Vector SVG",
             ActiveTool::EditLink => "Hyperlink",
             ActiveTool::Sign => "Sign",
+            ActiveTool::Measure => "Measure",
+            ActiveTool::BoxOcr => "Box OCR",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RulerUnit {
+    Mm,
+    Cm,
+    In,
+    Pt,
+    Px,
+}
+
+impl RulerUnit {
+    pub const ALL: [Self; 5] = [Self::Mm, Self::Cm, Self::In, Self::Pt, Self::Px];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RulerUnit::Mm => "mm",
+            RulerUnit::Cm => "cm",
+            RulerUnit::In => "in",
+            RulerUnit::Pt => "pt",
+            RulerUnit::Px => "px",
+        }
+    }
+
+    pub fn pt_per_unit(self) -> f64 {
+        match self {
+            RulerUnit::Mm => 72.0 / 25.4,
+            RulerUnit::Cm => 72.0 / 2.54,
+            RulerUnit::In => 72.0,
+            RulerUnit::Pt => 1.0,
+            RulerUnit::Px => 72.0 / 96.0,
+        }
+    }
+
+    pub fn from_pt(self, pt: f64) -> f64 {
+        pt / self.pt_per_unit()
+    }
+
+    pub fn format_val(self, pt: f64) -> String {
+        let v = self.from_pt(pt);
+        match self {
+            RulerUnit::Mm => format!("{v:.1} mm"),
+            RulerUnit::Cm => format!("{v:.2} cm"),
+            RulerUnit::In => format!("{v:.2} in"),
+            RulerUnit::Pt => format!("{v:.1} pt"),
+            RulerUnit::Px => format!("{v:.1} px"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasureEndpoint {
+    Start,
+    End,
+    Both,
+}
+
+#[derive(Debug, Clone)]
+pub struct MeasureSegment {
+    pub id: u64,
+    pub page_index: usize,
+    pub label: String,
+    pub start_pt: (f64, f64),
+    pub end_pt: (f64, f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridTileOrder {
+    RowMajor,
+    ColMajor,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedVectorFont {
+    pub id: u64,
+    pub name: String,
+    pub ttf_bytes: Vec<u8>,
+    pub chars: Vec<char>,
+    pub source_page: usize,
+    pub from_vectors: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AtlasTextField {
+    pub page_index: usize,
+    pub image_object_index: Option<usize>,
+    pub rect_pt: [f64; 4],
+    pub atlas_id: u64,
+    pub text: String,
+    pub font_size_pt: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewedFontRef {
+    Document(usize),
+    GeneratedVector(u64),
+    ScannedAtlas(u64),
+    System { family: String, style_idx: usize },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DisplayPrefs {
+    show_rulers: bool,
+    ruler_unit: RulerUnit,
+    monitor_physical_ppi: f32,
+    #[serde(default = "default_true")]
+    show_guide_on_startup: bool,
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_monitor_physical_ppi() -> Option<f32> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDC(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn ReleaseDC(hwnd: *mut std::ffi::c_void, hdc: *mut std::ffi::c_void) -> i32;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn GetDeviceCaps(hdc: *mut std::ffi::c_void, index: i32) -> i32;
+    }
+    const HORZSIZE: i32 = 4;
+    const HORZRES: i32 = 8;
+    const DESKTOPHORZRES: i32 = 118;
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if hdc.is_null() {
+            return None;
+        }
+        let w_mm = GetDeviceCaps(hdc, HORZSIZE);
+        let desktop_px = GetDeviceCaps(hdc, DESKTOPHORZRES);
+        let logical_px = GetDeviceCaps(hdc, HORZRES);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        let px = if desktop_px > 0 { desktop_px } else { logical_px };
+        if w_mm > 10 && px > 100 {
+            let ppi = (px as f32) / (w_mm as f32 / 25.4);
+            if (48.0..=500.0).contains(&ppi) {
+                return Some(ppi);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_monitor_physical_ppi() -> Option<f32> {
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,11 +261,76 @@ impl PaperUnit {
 
 pub struct OcrAsyncResult {
     pub pages: Vec<usize>,
+    pub mode: OcrMode,
     pub updated_bytes: Option<Vec<u8>>,
     pub block_count: usize,
     pub lang_used: String,
     pub summary: String,
     pub error: Option<String>,
+    pub suggested_fonts: Vec<String>,
+    pub generated_font_ttf: Option<Vec<u8>>,
+    pub generated_font_chars: Vec<char>,
+    pub generated_atlas: Option<ScannedGlyphAtlas>,
+    pub atlas_fields: Vec<OcrAtlasFieldMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLayoutMode {
+    Single,
+    Vertical,
+    Horizontal,
+    Grid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiViewSplit {
+    Single,
+    SideBySide,
+    TopBottom,
+    Quad,
+}
+
+#[derive(Debug, Clone)]
+pub struct DocumentViewPane {
+    pub page_index: usize,
+    pub zoom: f32,
+    pub pan_offset: egui::Vec2,
+    pub layout_mode: PageLayoutMode,
+    pub grid_cols: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindTargetKind {
+    All,
+    Text,
+    Image,
+    Vector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindMatchMode {
+    Content,
+    FontName,
+    FontSize,
+    Color,
+    ObjectName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindPageScope {
+    CurrentPage,
+    AllPages,
+    CustomRange,
+}
+
+#[derive(Debug, Clone)]
+pub struct FindMatch {
+    pub page_index: usize,
+    pub object_index: usize,
+    pub kind: VisualObjectKind,
+    pub label: String,
+    pub detail: String,
+    pub bounds_pt: [f64; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +360,8 @@ pub enum ClipboardItemKind {
         source_pdf: Arc<Vec<u8>>,
         source_page: usize,
         object_indices: Vec<usize>,
+        orig_x_pt: f64,
+        orig_y_pt: f64,
         width_pt: f64,
         height_pt: f64,
         preview_text: Option<String>,
@@ -244,6 +469,19 @@ pub struct AppState {
     pub active_tool: ActiveTool,
     pub select_mode: SelectMode,
 
+    // Rulers, distance measurement & 1:1 physical screen calibration
+    pub show_rulers: bool,
+    pub ruler_unit: RulerUnit,
+    pub monitor_physical_ppi: f32,
+    pub monitor_ppi_detected: Option<f32>,
+    pub measure_anchor_pt: Option<(f64, f64)>,
+    pub measure_current_pt: Option<(f64, f64)>,
+    pub measure_segments: Vec<MeasureSegment>,
+    pub next_measure_id: u64,
+    pub selected_measure_id: Option<u64>,
+    pub measure_align_endpoint: MeasureEndpoint,
+    pub show_calibrate_modal: bool,
+
     // Current page inspected elements
     pub page_images: Vec<PdfImageInfo>,
     pub page_vectors: Vec<PdfVectorObject>,
@@ -304,10 +542,23 @@ pub struct AppState {
     pub shape_stroke_enabled: bool,
     pub shape_stroke_rgba: [u8; 4],
     pub shape_stroke_width: f32,
+    pub shape_corner_radius: f32,
+    pub show_shapes_tray: bool,
     pub shape_draw_start_pdf: Option<(f64, f64)>,
     pub shape_draw_curr_pdf: Option<(f64, f64)>,
 
     pub link_uri_draft: String,
+    pub show_add_link_modal: bool,
+    pub link_target_is_page: bool,
+    pub link_target_page_draft: usize,
+    pub link_pending_rect: Option<[f64; 4]>,
+
+    // QR / Barcode scan modal state
+    pub show_code_scan_modal: bool,
+    pub code_scan_results: Vec<DecodedCode>,
+    pub code_scan_source_label: String,
+    pub code_scan_source_rect: Option<[f64; 4]>,
+
     pub signer_name: String,
     pub typed_signature: String,
     pub sig_strokes: Vec<Vec<(f32, f32)>>,
@@ -322,14 +573,85 @@ pub struct AppState {
     pub layers_hide_background: bool,
     pub dragging_layer_obj_idx: Option<usize>,
 
-    // OCR state
+    // Font switcher & enhanced OCR state
+    pub text_font_search: String,
+    pub text_font_bold: bool,
+    pub text_font_italic: bool,
     pub ocr_languages: Vec<String>,
     pub ocr_selected_lang: String,
     pub ocr_dpi: u32,
     pub ocr_replace_background: bool,
+    pub ocr_mimic_scan: bool,
+    pub ocr_generate_font: bool,
+    pub ocr_mode: OcrMode,
     pub ocr_in_progress: bool,
     pub ocr_last_summary: Option<String>,
+    pub ocr_suggested_fonts: Vec<String>,
+    pub ocr_generated_ttf: Option<Vec<u8>>,
+    pub ocr_generated_chars: Vec<char>,
     pub ocr_rx: Option<Receiver<OcrAsyncResult>>,
+    pub generated_vector_fonts: Vec<GeneratedVectorFont>,
+    pub glyph_atlases: Vec<ScannedGlyphAtlas>,
+    pub atlas_fields: Vec<AtlasTextField>,
+    pub next_font_asset_id: u64,
+
+    // Box OCR preview & word-marquee selection overlay
+    pub box_ocr_drag_start_pt: Option<(f64, f64)>,
+    pub box_ocr_drag_curr_pt: Option<(f64, f64)>,
+    pub box_ocr_select_start_pt: Option<(f64, f64)>,
+    pub box_ocr_select_curr_pt: Option<(f64, f64)>,
+    pub box_ocr_in_progress: bool,
+    pub box_ocr_result: Option<BoxOcrResult>,
+    pub box_ocr_selected_words: BTreeSet<usize>,
+    pub box_ocr_rx: Option<Receiver<Result<BoxOcrResult, String>>>,
+
+    // Ribbon command search, User Guide & About modals
+    pub show_guide_on_startup: bool,
+    pub show_guide_modal: bool,
+    pub show_about_modal: bool,
+    pub guide_selected_tab: usize,
+    pub guide_search_query: String,
+    pub ribbon_search_query: String,
+    pub ribbon_search_open: bool,
+    pub ribbon_search_focus_req: bool,
+    pub ribbon_search_selected_idx: usize,
+
+    // Document layout & multi-view split state
+    pub doc_layout_mode: PageLayoutMode,
+    pub doc_grid_cols: usize,
+    pub doc_grid_order: GridTileOrder,
+    pub doc_grid_gap_px: f32,
+    pub multi_view_split: MultiViewSplit,
+    pub split_ratio_x: f32,
+    pub split_ratio_y: f32,
+    pub doc_views: Vec<DocumentViewPane>,
+    pub active_view_idx: usize,
+
+    // Expandable Find & Replace state
+    pub find_target_kind: FindTargetKind,
+    pub find_match_mode: FindMatchMode,
+    pub find_query: String,
+    pub find_case_sensitive: bool,
+    pub find_font_filter: String,
+    pub find_size_min: f32,
+    pub find_size_max: f32,
+    pub find_color_filter: [u8; 3],
+    pub find_image_sig: Option<u64>,
+    pub find_page_scope: FindPageScope,
+    pub find_custom_pages: String,
+    pub find_replace_expanded: bool,
+    pub replace_text: String,
+    pub replace_font_name: String,
+    pub replace_font_bytes: Option<Vec<u8>>,
+    pub replace_color_rgb: [u8; 3],
+    pub replace_apply_color: bool,
+    pub replace_apply_font: bool,
+    pub replace_image_bytes: Option<Vec<u8>>,
+    pub replace_image_name: String,
+    pub find_results: Vec<FindMatch>,
+    pub find_active_idx: Option<usize>,
+
+    pub clipboard_last_copied_os_text: Option<String>,
 
     // Watermark dialog state
     pub show_watermark_modal: bool,
@@ -362,6 +684,7 @@ pub struct AppState {
     // Combine / Merge & Print dialogs
     pub show_merge_modal: bool,
     pub merge_entries: Vec<MergeEntry>,
+    pub merge_preview_textures: HashMap<(String, usize), egui::TextureHandle>,
     pub show_print_modal: bool,
     pub print_state: PrintDialogState,
 
@@ -376,9 +699,20 @@ pub struct AppState {
     pub last_zoom_change_time: Option<Instant>,
     pub rendered_page_dimensions: HashMap<usize, (f64, f64)>,
 
+    // Font viewer panel state
+    pub font_viewer_selected: Option<ViewedFontRef>,
+    pub font_viewer_search: String,
+    pub font_viewer_specimen: String,
+    pub font_viewer_size: f32,
+    pub font_viewer_cached_key: String,
+    pub font_viewer_cached_glyphs: Vec<char>,
+    pub font_viewer_atlas_textures: HashMap<(u64, char), egui::TextureHandle>,
+
     // UI / Themes / Mods / Logs
     pub theme: ThemeManager,
     pub layout: WorkspaceLayout,
+    pub pending_layout_actions: Vec<LayoutAction>,
+    pub visible_panels_snapshot: BTreeSet<PanelId>,
     pub mods: Vec<LoadedMod>,
     pub logs: Vec<String>,
     pub status_message: String,
@@ -395,6 +729,21 @@ impl AppState {
         let render_worker = RenderWorker::spawn(Arc::clone(&renderer));
         let layout = WorkspaceLayout::load_or_default(&root.join("workspace_layout.json"));
         let ocr_langs = vec!["Auto".to_string(), "en-US".to_string()];
+        let detected_ppi = detect_monitor_physical_ppi();
+        let prefs_path = root.join("display_prefs.json");
+        let saved_prefs = std::fs::read_to_string(&prefs_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<DisplayPrefs>(&s).ok());
+        let (show_rulers, ruler_unit, monitor_physical_ppi, show_guide_on_startup) = if let Some(p) = saved_prefs {
+            (
+                p.show_rulers,
+                p.ruler_unit,
+                p.monitor_physical_ppi.clamp(48.0, 500.0),
+                p.show_guide_on_startup,
+            )
+        } else {
+            (true, RulerUnit::Mm, detected_ppi.unwrap_or(96.0), true)
+        };
 
         let pdfium_status = if renderer.is_pdfium_active() {
             format!("PDFium active ({})", renderer.pdfium_source().unwrap_or("ok"))
@@ -431,6 +780,17 @@ impl AppState {
             pan_offset: egui::Vec2::ZERO,
             active_tool: ActiveTool::Select,
             select_mode: SelectMode::Box,
+            show_rulers,
+            ruler_unit,
+            monitor_physical_ppi,
+            monitor_ppi_detected: detected_ppi,
+            measure_anchor_pt: None,
+            measure_current_pt: None,
+            measure_segments: Vec::new(),
+            next_measure_id: 1,
+            selected_measure_id: None,
+            measure_align_endpoint: MeasureEndpoint::Start,
+            show_calibrate_modal: false,
             page_images: Vec::new(),
             page_vectors: Vec::new(),
             page_text_runs: Vec::new(),
@@ -483,9 +843,19 @@ impl AppState {
             shape_stroke_enabled: true,
             shape_stroke_rgba: [15, 23, 42, 255],
             shape_stroke_width: 1.5,
+            shape_corner_radius: 8.0,
+            show_shapes_tray: false,
             shape_draw_start_pdf: None,
             shape_draw_curr_pdf: None,
             link_uri_draft: "https://".into(),
+            show_add_link_modal: false,
+            link_target_is_page: false,
+            link_target_page_draft: 1,
+            link_pending_rect: None,
+            show_code_scan_modal: false,
+            code_scan_results: Vec::new(),
+            code_scan_source_label: String::new(),
+            code_scan_source_rect: None,
             signer_name: "Authorized Signer".into(),
             typed_signature: "Signed".into(),
             sig_strokes: Vec::new(),
@@ -499,13 +869,81 @@ impl AppState {
             page_export_dpi: 300,
             layers_hide_background: true,
             dragging_layer_obj_idx: None,
+            text_font_search: String::new(),
+            text_font_bold: false,
+            text_font_italic: false,
             ocr_languages: ocr_langs,
             ocr_selected_lang: "Auto".into(),
             ocr_dpi: 240,
             ocr_replace_background: true,
+            ocr_mimic_scan: true,
+            ocr_generate_font: false,
+            ocr_mode: OcrMode::ApproximateFont,
             ocr_in_progress: false,
             ocr_last_summary: None,
+            ocr_suggested_fonts: Vec::new(),
+            ocr_generated_ttf: None,
+            ocr_generated_chars: Vec::new(),
             ocr_rx: None,
+            generated_vector_fonts: Vec::new(),
+            glyph_atlases: Vec::new(),
+            atlas_fields: Vec::new(),
+            next_font_asset_id: 1,
+            box_ocr_drag_start_pt: None,
+            box_ocr_drag_curr_pt: None,
+            box_ocr_select_start_pt: None,
+            box_ocr_select_curr_pt: None,
+            box_ocr_in_progress: false,
+            box_ocr_result: None,
+            box_ocr_selected_words: BTreeSet::new(),
+            box_ocr_rx: None,
+            show_guide_on_startup,
+            show_guide_modal: show_guide_on_startup,
+            show_about_modal: false,
+            guide_selected_tab: 0,
+            guide_search_query: String::new(),
+            ribbon_search_query: String::new(),
+            ribbon_search_open: false,
+            ribbon_search_focus_req: false,
+            ribbon_search_selected_idx: 0,
+            doc_layout_mode: PageLayoutMode::Single,
+            doc_grid_cols: 2,
+            doc_grid_order: GridTileOrder::RowMajor,
+            doc_grid_gap_px: 18.0,
+            multi_view_split: MultiViewSplit::Single,
+            split_ratio_x: 0.5,
+            split_ratio_y: 0.5,
+            doc_views: vec![DocumentViewPane {
+                page_index: 0,
+                zoom,
+                pan_offset: egui::Vec2::ZERO,
+                layout_mode: PageLayoutMode::Single,
+                grid_cols: 2,
+            }],
+            active_view_idx: 0,
+            find_target_kind: FindTargetKind::All,
+            find_match_mode: FindMatchMode::Content,
+            find_query: String::new(),
+            find_case_sensitive: false,
+            find_font_filter: String::new(),
+            find_size_min: 0.0,
+            find_size_max: 0.0,
+            find_color_filter: [0, 0, 0],
+            find_image_sig: None,
+            find_page_scope: FindPageScope::AllPages,
+            find_custom_pages: String::new(),
+            find_replace_expanded: false,
+            replace_text: String::new(),
+            replace_font_name: "Helvetica".into(),
+            replace_font_bytes: None,
+            replace_color_rgb: [0, 0, 0],
+            replace_apply_color: false,
+            replace_apply_font: false,
+            replace_image_bytes: None,
+            replace_image_name: String::new(),
+            find_results: Vec::new(),
+            find_active_idx: None,
+            clipboard_last_copied_os_text: None,
             show_watermark_modal: false,
             wm_is_image: false,
             wm_text: "CONFIDENTIAL".into(),
@@ -532,6 +970,7 @@ impl AppState {
             mcp_filter: String::new(),
             show_merge_modal: false,
             merge_entries: Vec::new(),
+            merge_preview_textures: HashMap::new(),
             show_print_modal: false,
             print_state: PrintDialogState::default(),
             renderer,
@@ -543,7 +982,16 @@ impl AppState {
             page_revisions: HashMap::new(),
             last_zoom_change_time: None,
             rendered_page_dimensions: HashMap::new(),
+            font_viewer_selected: None,
+            font_viewer_search: String::new(),
+            font_viewer_specimen: "The quick brown fox jumps over the lazy dog 0123456789".into(),
+            font_viewer_size: 22.0,
+            font_viewer_cached_key: String::new(),
+            font_viewer_cached_glyphs: Vec::new(),
+            font_viewer_atlas_textures: HashMap::new(),
             theme,
+            visible_panels_snapshot: layout.visible_panels(),
+            pending_layout_actions: Vec::new(),
             layout,
             mods,
             logs: vec![pdfium_status.clone()],
@@ -1293,9 +1741,58 @@ impl AppState {
             return;
         };
         if indices.is_empty() {
+            // Fallback to core-level selected text/image/vector if PDFium selection wasn't set
+            if let Some(ti) = self.selected_text_idx {
+                if let Some(run) = self.page_text_runs.get(ti) {
+                    let txt = run.text.clone();
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(txt.clone());
+                    }
+                    self.clipboard_last_copied_os_text = Some(txt.trim().to_string());
+                    self.add_external_text_to_clipboard(txt);
+                    return;
+                }
+            }
+            if let Some(ii) = self.selected_image_idx {
+                if let Some(im) = self.page_images.get(ii).cloned() {
+                    self.ensure_core_synced();
+                    if let Some(doc) = self.handle.as_ref().and_then(|h| h.doc()) {
+                        if let Ok((w, h, rgba)) = extract_image_rgba(doc, im.object_id) {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_image(arboard::ImageData {
+                                    width: w as usize,
+                                    height: h as usize,
+                                    bytes: std::borrow::Cow::Owned(rgba.clone()),
+                                });
+                            }
+                            let mut png = Vec::new();
+                            if let Some(ri) = image::RgbaImage::from_raw(w, h, rgba) {
+                                let _ = image::DynamicImage::ImageRgba8(ri)
+                                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+                            }
+                            if !png.is_empty() {
+                                self.add_external_image_to_clipboard(png, im.xobject_name);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(vi) = self.selected_vector_idx {
+                if let Some(vec_obj) = self.page_vectors.get(vi).cloned() {
+                    let ph = self.visual_layout.height_pt.max(792.0);
+                    let svg = export_vector_to_svg(&vec_obj, ph);
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(svg.clone());
+                    }
+                    self.clipboard_last_copied_os_text = Some(svg.trim().to_string());
+                    self.add_external_text_to_clipboard(svg);
+                    return;
+                }
+            }
             return;
         }
-        let Some([_, _, w, h]) = self.selection_union_bounds_pt() else {
+        let Some([orig_x, orig_y, w, h]) = self.selection_union_bounds_pt() else {
             return;
         };
 
@@ -1327,6 +1824,29 @@ impl AppState {
             if let Ok(mut cb) = arboard::Clipboard::new() {
                 let _ = cb.set_text(txt.clone());
             }
+            self.clipboard_last_copied_os_text = Some(txt.trim().to_string());
+        } else if indices.len() == 1 {
+            if let Some(vo) = self.visual_layout.objects.iter().find(|o| o.object_index == indices[0]) {
+                if vo.kind == VisualObjectKind::Image {
+                    if let Ok(img) = self.renderer.extract_visual_image(
+                        &bytes,
+                        self.active_page,
+                        vo.object_index,
+                        pede_ef_render::ImageExtractMode::ProcessedTransparent,
+                    ) {
+                        if let Ok(dyn_im) = image::load_from_memory(&img.bytes) {
+                            let rgba = dyn_im.to_rgba8();
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_image(arboard::ImageData {
+                                    width: rgba.width() as usize,
+                                    height: rgba.height() as usize,
+                                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let id = self.next_clipboard_id;
@@ -1340,6 +1860,8 @@ impl AppState {
                     source_pdf: bytes,
                     source_page: self.active_page,
                     object_indices: indices,
+                    orig_x_pt: orig_x,
+                    orig_y_pt: orig_y,
                     width_pt: w,
                     height_pt: h,
                     preview_text,
@@ -1350,7 +1872,116 @@ impl AppState {
             self.clipboard_items.truncate(32);
         }
         self.active_clipboard_id = Some(id);
-        self.log(format!("Copied to Clipboard tab: {label}"));
+        self.log(format!("Copied to Clipboard: {label}"));
+    }
+
+    pub fn paste_universal(
+        &mut self,
+        in_place: bool,
+        external_text: Option<String>,
+        external_image: Option<Arc<egui::ColorImage>>,
+        dest_pdf: Option<(f64, f64)>,
+    ) {
+        if let Some(img) = external_image {
+            let w = img.resolution()[0] as u32;
+            let h = img.resolution()[1] as u32;
+            let raw: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+            let mut png = Vec::new();
+            if let Some(ri) = image::RgbaImage::from_raw(w, h, raw) {
+                let _ = image::DynamicImage::ImageRgba8(ri)
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+            }
+            if !png.is_empty() {
+                self.add_external_image_to_clipboard(png, format!("Clipboard {w}x{h}"));
+                if let Some(cid) = self.active_clipboard_id {
+                    self.paste_clipboard_item(cid, dest_pdf);
+                }
+                return;
+            }
+        }
+
+        if let Some(txt) = external_text {
+            let trimmed = txt.trim().to_string();
+            let matches_internal = self
+                .clipboard_last_copied_os_text
+                .as_deref()
+                .is_some_and(|prev| prev == trimmed);
+            if !matches_internal || self.active_clipboard_id.is_none() {
+                if trimmed.starts_with("<svg") && trimmed.contains("</svg>") {
+                    // Paste SVG directly as native PDF vector object if copied as SVG markup
+                    let before = self.snapshot_before_mutation();
+                    let page = self.active_page;
+                    let (px, py) = dest_pdf.unwrap_or((100.0, 460.0));
+                    if let Some(doc) = self.handle.as_mut().and_then(|h| h.doc_mut()) {
+                        if add_svg_to_page(
+                            doc,
+                            page,
+                            &trimmed,
+                            SvgPlacement {
+                                x_pt: px,
+                                y_pt: py,
+                                width_pt: None,
+                                height_pt: None,
+                            },
+                        )
+                        .is_ok()
+                        {
+                            self.commit_mutation("Pasted SVG vector onto page", before);
+                            return;
+                        }
+                    }
+                }
+                self.add_external_text_to_clipboard(txt);
+                if let Some(cid) = self.active_clipboard_id {
+                    self.paste_clipboard_item(cid, dest_pdf);
+                }
+                return;
+            }
+        }
+
+        // Fall back to highlighted internal Clipboard tab item (or read OS clipboard on demand)
+        if let Some(cid) = self.active_clipboard_id {
+            let override_pos = if in_place {
+                self.clipboard_items.iter().find(|c| c.id == cid).and_then(|c| {
+                    if let ClipboardItemKind::PdfObjects { orig_x_pt, orig_y_pt, .. } = c.kind {
+                        Some((orig_x_pt, orig_y_pt))
+                    } else {
+                        dest_pdf
+                    }
+                })
+            } else {
+                dest_pdf
+            };
+            self.paste_clipboard_item(cid, override_pos);
+        } else if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(img) = cb.get_image() {
+                let mut png = Vec::new();
+                if let Some(ri) = image::RgbaImage::from_raw(
+                    img.width as u32,
+                    img.height as u32,
+                    img.bytes.into_owned(),
+                ) {
+                    let _ = image::DynamicImage::ImageRgba8(ri)
+                        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+                }
+                if !png.is_empty() {
+                    self.add_external_image_to_clipboard(
+                        png,
+                        format!("OS Clipboard {}x{}", img.width, img.height),
+                    );
+                    if let Some(cid) = self.active_clipboard_id {
+                        self.paste_clipboard_item(cid, dest_pdf);
+                    }
+                }
+            } else if let Ok(txt) = cb.get_text() {
+                if !txt.trim().is_empty() {
+                    self.add_external_text_to_clipboard(txt);
+                    if let Some(cid) = self.active_clipboard_id {
+                        self.paste_clipboard_item(cid, dest_pdf);
+                    }
+                }
+            }
+        }
     }
 
     pub fn add_external_image_to_clipboard(&mut self, bytes: Vec<u8>, name: String) {
@@ -1435,24 +2066,10 @@ impl AppState {
                 let before = self.snapshot_before_mutation();
                 let page = self.active_page;
                 let (px, py) = dest_pdf.unwrap_or((120.0, 420.0));
-                let aspect = width_px.max(1) as f64 / height_px.max(1) as f64;
-                let w_pt = 160.0;
-                let h_pt = (w_pt / aspect).clamp(24.0, 420.0);
+                let _ = (width_px, height_px);
+                let placement = fit_image_placement(&bytes, px, py, 160.0, false);
                 if let Some(doc) = self.handle.as_mut().and_then(|h| h.doc_mut()) {
-                    if add_image_to_page(
-                        doc,
-                        page,
-                        &bytes,
-                        ImagePlacement {
-                            x_pt: px,
-                            y_pt: py,
-                            width_pt: w_pt,
-                            height_pt: h_pt,
-                            rotation_deg: 0.0,
-                        },
-                    )
-                    .is_ok()
-                    {
+                    if add_image_to_page(doc, page, &bytes, placement).is_ok() {
                         self.commit_mutation(format!("Pasted {}", item.label), before);
                     }
                 }
@@ -1682,13 +2299,151 @@ impl AppState {
             self.active_page = clamped;
             self.last_page_texture = None;
             self.clear_transient_selection();
+            self.measure_anchor_pt = None;
+            self.measure_current_pt = None;
             self.missing_glyph_notice = None;
             self.refresh_page_inspection();
         }
     }
 
+    pub fn real_size_zoom(&self, pixels_per_point: f32) -> f32 {
+        let zcfg = &self.theme.active.zoom;
+        let ppp = pixels_per_point.max(0.25);
+        (self.monitor_physical_ppi / (96.0 * ppp)).clamp(zcfg.min_zoom, zcfg.max_zoom)
+    }
+
+    pub fn save_display_prefs(&self) {
+        let prefs_path = crate::theme::portable_root().join("display_prefs.json");
+        let prefs = DisplayPrefs {
+            show_rulers: self.show_rulers,
+            ruler_unit: self.ruler_unit,
+            monitor_physical_ppi: self.monitor_physical_ppi,
+            show_guide_on_startup: self.show_guide_on_startup,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&prefs) {
+            let _ = std::fs::write(prefs_path, json);
+        }
+    }
+
     pub fn focus_panel(&mut self, panel: PanelId) {
-        self.layout.focus_or_open(panel);
+        self.pending_layout_actions
+            .push(LayoutAction::FocusOrOpen(panel));
+    }
+
+    pub fn open_find_panel(&mut self) {
+        self.pending_layout_actions
+            .push(LayoutAction::OpenFindWindow);
+    }
+
+    pub fn pop_out_panel(&mut self, panel: PanelId) {
+        self.pending_layout_actions.push(LayoutAction::PopOut(panel));
+    }
+
+    pub fn dock_back_panel(&mut self, panel: PanelId) {
+        self.pending_layout_actions
+            .push(LayoutAction::DockBack(panel));
+    }
+
+    pub fn dock_toolbar_to_edge(&mut self, edge: ToolbarEdge) {
+        self.pending_layout_actions
+            .push(LayoutAction::DockToolbarEdge(edge));
+    }
+
+    pub fn is_panel_visible(&self, panel: PanelId) -> bool {
+        self.visible_panels_snapshot.contains(&panel)
+    }
+
+    pub fn add_measure_segment(&mut self, start_pt: (f64, f64), end_pt: (f64, f64)) -> u64 {
+        let id = self.next_measure_id;
+        self.next_measure_id += 1;
+        let page_index = self.active_page;
+        let label = format!("M{id}");
+        self.measure_segments.push(MeasureSegment {
+            id,
+            page_index,
+            label,
+            start_pt,
+            end_pt,
+        });
+        self.selected_measure_id = Some(id);
+        id
+    }
+
+    pub fn align_selected_measurement_to_object(&mut self, edge: AlignEdge) -> bool {
+        let Some(mid) = self.selected_measure_id else {
+            return false;
+        };
+        let Some([ox, oy, ow, oh]) = self.selection_union_bounds_pt() else {
+            return false;
+        };
+        let active_pg = self.active_page;
+        let Some(seg) = self
+            .measure_segments
+            .iter_mut()
+            .find(|s| s.id == mid && s.page_index == active_pg)
+        else {
+            return false;
+        };
+        let ep = self.measure_align_endpoint;
+        let apply_x = |pt: &mut (f64, f64), x: f64| {
+            pt.0 = x;
+        };
+        let apply_y = |pt: &mut (f64, f64), y: f64| {
+            pt.1 = y;
+        };
+        match edge {
+            AlignEdge::Left => {
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.start_pt, ox);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.end_pt, ox);
+                }
+            }
+            AlignEdge::Right => {
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.start_pt, ox + ow);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.end_pt, ox + ow);
+                }
+            }
+            AlignEdge::CenterH => {
+                let cx = ox + ow * 0.5;
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.start_pt, cx);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_x(&mut seg.end_pt, cx);
+                }
+            }
+            AlignEdge::Bottom => {
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.start_pt, oy);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.end_pt, oy);
+                }
+            }
+            AlignEdge::Top => {
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.start_pt, oy + oh);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.end_pt, oy + oh);
+                }
+            }
+            AlignEdge::CenterV => {
+                let cy = oy + oh * 0.5;
+                if matches!(ep, MeasureEndpoint::Start | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.start_pt, cy);
+                }
+                if matches!(ep, MeasureEndpoint::End | MeasureEndpoint::Both) {
+                    apply_y(&mut seg.end_pt, cy);
+                }
+            }
+        }
+        true
     }
 
     pub fn poll_render_worker(&mut self, ctx: &egui::Context) {
@@ -1824,14 +2579,25 @@ impl AppState {
     }
 
     pub fn start_ocr_scan(&mut self, pages: Vec<usize>, crop_rect_pt: Option<[f64; 4]>) {
+        self.start_ocr_scan_with_mode(pages, crop_rect_pt, self.ocr_mode);
+    }
+
+    pub fn start_ocr_scan_with_mode(
+        &mut self,
+        pages: Vec<usize>,
+        crop_rect_pt: Option<[f64; 4]>,
+        mode: OcrMode,
+    ) {
         if self.ocr_in_progress || pages.is_empty() {
             return;
         }
         let Some(start_bytes) = self.latest_pdf_bytes() else {
             return;
         };
+        self.ocr_mode = mode;
         self.ensure_panel_inspection_synced(true);
         let hint_fonts: Vec<String> = self.doc_fonts.iter().map(|f| f.clean_name.clone()).collect();
+        let sys_fonts = self.theme.system_font_families.clone();
         let renderer = Arc::clone(&self.renderer);
         let lang = if self.ocr_selected_lang.eq_ignore_ascii_case("Auto") {
             None
@@ -1839,21 +2605,32 @@ impl AppState {
             Some(self.ocr_selected_lang.clone())
         };
         let opts = OcrOptions {
+            mode,
             language: lang,
             dpi: self.ocr_dpi,
             replace_background: self.ocr_replace_background,
             crop_rect_pt,
+            mimic_scan_appearance: self.ocr_mimic_scan,
+            generate_vector_font: mode == OcrMode::GenerateVectorFont || self.ocr_generate_font,
+            preferred_font_family: None,
+            system_font_candidates: sys_fonts,
+            custom_font_ttf: None,
         };
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.ocr_rx = Some(rx);
         self.ocr_in_progress = true;
-        self.log(format!("Starting OCR scan on {} page(s)...", pages.len()));
+        self.log(format!("Starting OCR scan ({:?}) on {} page(s)...", mode, pages.len()));
 
         std::thread::spawn(move || {
             let mut cur_bytes = start_bytes;
             let mut total_blocks = 0usize;
             let mut lang_used = String::new();
+            let mut suggested_fonts: Vec<String> = Vec::new();
+            let mut generated_font_ttf: Option<Vec<u8>> = None;
+            let mut generated_font_chars: Vec<char> = Vec::new();
+            let mut generated_atlas: Option<ScannedGlyphAtlas> = None;
+            let mut atlas_fields: Vec<OcrAtlasFieldMeta> = Vec::new();
             for &pi in &pages {
                 let mut page_opts = opts.clone();
                 if pages.len() > 1 {
@@ -1863,6 +2640,19 @@ impl AppState {
                     Ok((next_bytes, rep)) => {
                         total_blocks += rep.blocks.len();
                         lang_used = rep.language_used;
+                        for sf in rep.suggested_fonts {
+                            if !suggested_fonts.contains(&sf) {
+                                suggested_fonts.push(sf);
+                            }
+                        }
+                        if generated_font_ttf.is_none() && rep.generated_font_ttf.is_some() {
+                            generated_font_ttf = rep.generated_font_ttf;
+                            generated_font_chars = rep.generated_font_chars;
+                        }
+                        if generated_atlas.is_none() && rep.generated_atlas.is_some() {
+                            generated_atlas = rep.generated_atlas;
+                        }
+                        atlas_fields.extend(rep.atlas_fields);
                         if !rep.blocks.is_empty() {
                             cur_bytes = next_bytes;
                         }
@@ -1870,11 +2660,17 @@ impl AppState {
                     Err(e) => {
                         let _ = tx.send(OcrAsyncResult {
                             pages,
+                            mode,
                             updated_bytes: None,
                             block_count: total_blocks,
                             lang_used,
                             summary: format!("OCR failed on page {}: {e}", pi + 1),
                             error: Some(e.to_string()),
+                            suggested_fonts,
+                            generated_font_ttf,
+                            generated_font_chars,
+                            generated_atlas,
+                            atlas_fields,
                         });
                         return;
                     }
@@ -1892,11 +2688,17 @@ impl AppState {
             };
             let _ = tx.send(OcrAsyncResult {
                 pages,
+                mode,
                 updated_bytes: (total_blocks > 0).then_some(cur_bytes),
                 block_count: total_blocks,
                 lang_used,
                 summary,
                 error: None,
+                suggested_fonts,
+                generated_font_ttf,
+                generated_font_chars,
+                generated_atlas,
+                atlas_fields,
             });
         });
     }
@@ -1911,6 +2713,47 @@ impl AppState {
         self.ocr_rx = None;
         self.ocr_in_progress = false;
         self.ocr_last_summary = Some(res.summary.clone());
+        if !res.suggested_fonts.is_empty() {
+            self.ocr_suggested_fonts = res.suggested_fonts;
+        }
+        let first_pg = res.pages.first().copied().unwrap_or(self.active_page);
+        if let Some(ttf) = res.generated_font_ttf.clone() {
+            let asset_id = self.next_font_asset_id;
+            self.next_font_asset_id += 1;
+            let from_vectors = !self.page_vectors.is_empty() && res.mode == OcrMode::GenerateVectorFont;
+            let chars = if res.generated_font_chars.is_empty() {
+                crate::theme::extract_sfnt_codepoints(&ttf, 0)
+            } else {
+                res.generated_font_chars.clone()
+            };
+            self.generated_vector_fonts.push(GeneratedVectorFont {
+                id: asset_id,
+                name: format!("ScannedVector-P{}-#{asset_id}", first_pg + 1),
+                ttf_bytes: ttf,
+                chars,
+                source_page: first_pg,
+                from_vectors,
+            });
+            self.ocr_generated_ttf = res.generated_font_ttf;
+            self.ocr_generated_chars = res.generated_font_chars;
+        }
+        if let Some(mut atlas) = res.generated_atlas {
+            let atlas_id = self.next_font_asset_id;
+            self.next_font_asset_id += 1;
+            atlas.id = atlas_id;
+            atlas.name = format!("ScannedAtlas-P{}-#{atlas_id}", first_pg + 1);
+            for fm in res.atlas_fields {
+                self.atlas_fields.push(AtlasTextField {
+                    page_index: first_pg,
+                    image_object_index: fm.text_image_obj_idx,
+                    rect_pt: [fm.x_pt, fm.y_pt, fm.width_pt, fm.height_pt],
+                    atlas_id,
+                    text: fm.text,
+                    font_size_pt: fm.font_size_pt as f64,
+                });
+            }
+            self.glyph_atlases.push(atlas);
+        }
         if let Some(err) = res.error {
             self.log(format!("OCR error: {err}"));
             return;
@@ -1931,6 +2774,98 @@ impl AppState {
             self.log(res.summary);
         }
     }
+
+    pub fn start_box_ocr(&mut self, page_index: usize, crop_rect_pt: [f64; 4]) {
+        if self.box_ocr_in_progress {
+            return;
+        }
+        let Some(pdf_bytes) = self.latest_pdf_bytes() else {
+            return;
+        };
+        let renderer = Arc::clone(&self.renderer);
+        let dpi = self.ocr_dpi;
+        let lang = if self.ocr_selected_lang.eq_ignore_ascii_case("Auto") {
+            None
+        } else {
+            Some(self.ocr_selected_lang.clone())
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.box_ocr_rx = Some(rx);
+        self.box_ocr_in_progress = true;
+        self.box_ocr_selected_words.clear();
+        self.log("Running Box OCR on selected region...");
+        std::thread::spawn(move || {
+            let res = renderer
+                .ocr_box_preview(&pdf_bytes, page_index, crop_rect_pt, dpi, lang.as_deref())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+    }
+
+    pub fn poll_box_ocr_worker(&mut self) {
+        let Some(rx) = &self.box_ocr_rx else {
+            return;
+        };
+        let Ok(res) = rx.try_recv() else {
+            return;
+        };
+        self.box_ocr_rx = None;
+        self.box_ocr_in_progress = false;
+        match res {
+            Ok(box_res) => {
+                let n = box_res.words.len();
+                self.box_ocr_selected_words.clear();
+                self.box_ocr_result = Some(box_res);
+                self.log(format!("Box OCR detected {n} word(s). Click words to select & copy."));
+            }
+            Err(e) => {
+                self.log(format!("Box OCR error: {e}"));
+            }
+        }
+    }
+}
+
+/// Compute aspect-ratio preserving PDF placement from image dimensions so images are never stretched.
+pub fn fit_image_placement(
+    img_bytes: &[u8],
+    x_pt: f64,
+    y_pt: f64,
+    max_dim_pt: f64,
+    center_on_xy: bool,
+) -> ImagePlacement {
+    let dims = image::ImageReader::new(std::io::Cursor::new(img_bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .or_else(|| {
+            image::load_from_memory(img_bytes)
+                .ok()
+                .map(|img| (img.width(), img.height()))
+        });
+    let (w_pt, h_pt) = if let Some((w_px, h_px)) = dims
+        && w_px > 0
+        && h_px > 0
+    {
+        let wf = w_px as f64;
+        let hf = h_px as f64;
+        let scale = max_dim_pt / wf.max(hf);
+        ((wf * scale).max(12.0), (hf * scale).max(12.0))
+    } else {
+        (max_dim_pt, max_dim_pt * 0.75)
+    };
+    let px = if center_on_xy { x_pt - w_pt * 0.5 } else { x_pt };
+    let py = if center_on_xy {
+        (y_pt - h_pt * 0.5).max(0.0)
+    } else {
+        y_pt
+    };
+    ImagePlacement {
+        x_pt: px,
+        y_pt: py,
+        width_pt: w_pt,
+        height_pt: h_pt,
+        rotation_deg: 0.0,
+    }
 }
 
 pub fn format_byte_size(bytes: u64) -> String {
@@ -1946,5 +2881,125 @@ pub fn format_byte_size(bytes: u64) -> String {
         format!("{:.1} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruler_unit_conversions_and_real_scale_zoom_are_exact() {
+        assert!((RulerUnit::Mm.from_pt(72.0) - 25.4).abs() < 1e-6);
+        assert!((RulerUnit::Cm.from_pt(72.0) - 2.54).abs() < 1e-6);
+        assert!((RulerUnit::In.from_pt(72.0) - 1.0).abs() < 1e-6);
+        assert!((RulerUnit::Pt.from_pt(72.0) - 72.0).abs() < 1e-6);
+        assert!((RulerUnit::Px.from_pt(72.0) - 96.0).abs() < 1e-6);
+
+        let mut st = AppState::new(None, None);
+        st.monitor_physical_ppi = 144.0;
+        let zoom = st.real_size_zoom(1.5);
+        assert!((zoom - 1.0).abs() < 1e-4, "expected 1.0 zoom at 144 ppi / 1.5x, got {zoom}");
+    }
+
+    #[test]
+    fn fit_image_placement_preserves_aspect_ratio() {
+        use image::{ImageEncoder, RgbaImage};
+        let img = RgbaImage::new(200, 50);
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut png))
+            .write_image(&img.into_raw(), 200, 50, image::ColorType::Rgba8.into())
+            .unwrap();
+        let placement = fit_image_placement(&png, 100.0, 200.0, 160.0, false);
+        assert!((placement.width_pt - 160.0).abs() < 1e-3);
+        assert!((placement.height_pt - 40.0).abs() < 1e-3);
+        assert!((placement.x_pt - 100.0).abs() < 1e-3);
+        assert!((placement.y_pt - 200.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn align_selected_measurement_snaps_endpoints_to_object() {
+        let mut st = AppState::new(None, None);
+        st.visual_layout.objects.push(VisualPageObject {
+            object_index: 0,
+            kind: VisualObjectKind::Path,
+            x_pt: 100.0,
+            y_pt: 200.0,
+            width_pt: 50.0,
+            height_pt: 80.0,
+            text: None,
+            font_name: None,
+            font_size_pt: None,
+            visible: true,
+            has_embedded_font: false,
+            fill_rgba: None,
+            stroke_rgba: None,
+            stroke_width_pt: 1.0,
+            is_filled: false,
+            is_stroked: true,
+            rotation_deg: 0.0,
+            image_signature: None,
+        });
+        st.set_single_visual_selection(Some(0));
+        let mid = st.add_measure_segment((10.0, 20.0), (30.0, 40.0));
+        assert_eq!(st.selected_measure_id, Some(mid));
+
+        st.measure_align_endpoint = MeasureEndpoint::Start;
+        assert!(st.align_selected_measurement_to_object(AlignEdge::Left));
+        assert!((st.measure_segments[0].start_pt.0 - 100.0).abs() < 1e-6);
+
+        st.measure_align_endpoint = MeasureEndpoint::End;
+        assert!(st.align_selected_measurement_to_object(AlignEdge::Top));
+        assert!((st.measure_segments[0].end_pt.1 - 280.0).abs() < 1e-6);
+
+        st.measure_align_endpoint = MeasureEndpoint::Both;
+        assert!(st.align_selected_measurement_to_object(AlignEdge::CenterH));
+        assert!((st.measure_segments[0].start_pt.0 - 125.0).abs() < 1e-6);
+        assert!((st.measure_segments[0].end_pt.0 - 125.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn open_find_panel_defaults_floating_until_user_docks() {
+        let mut layout = WorkspaceLayout::preset_default();
+        assert!(!layout.is_visible(PanelId::Find));
+        layout.open_find_panel();
+        assert!(layout.is_popped_out(PanelId::Find));
+        assert!(layout.dock_state.find_tab(&PanelId::Find).is_none());
+
+        layout.dock_back(PanelId::Find);
+        assert!(layout.find_docked_by_user);
+        assert!(!layout.is_popped_out(PanelId::Find));
+        assert!(layout.dock_state.find_tab(&PanelId::Find).is_some());
+
+        layout.open_find_panel();
+        assert!(!layout.is_popped_out(PanelId::Find));
+        assert!(layout.dock_state.find_tab(&PanelId::Find).is_some());
+    }
+
+    #[test]
+    fn extract_sfnt_codepoints_reads_synthesized_cmap() {
+        let mut samples = std::collections::BTreeMap::new();
+        samples.insert(
+            'A',
+            pede_ef_render::BinaryGlyph {
+                width: 8,
+                height: 8,
+                mask: vec![true; 64],
+                descent_ratio: 0.0,
+            },
+        );
+        samples.insert(
+            'Z',
+            pede_ef_render::BinaryGlyph {
+                width: 8,
+                height: 8,
+                mask: vec![true; 64],
+                descent_ratio: 0.0,
+            },
+        );
+        let synth = pede_ef_render::generate_scanned_glyph_ttf(&samples, "TestFont").unwrap();
+        let chars = crate::theme::extract_sfnt_codepoints(&synth.ttf_bytes, 0);
+        assert!(chars.contains(&'A'));
+        assert!(chars.contains(&'Z'));
     }
 }

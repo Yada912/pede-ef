@@ -2,8 +2,9 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream};
 use pede_ef_core::ops::export::save_document_to_bytes;
 use pede_ef_mcp::{
-    AddTextBoxReq, AddWatermarkReq, ExportPageImageReq, ExportReq, FontInspectReq,
-    GenerateFontSetReq, OpenPdfReq, PedeEfMcpServer, SetMetadataReq, TargetReq,
+    AddShapeReq, AddSvgReq, AddTextBoxReq, AddWatermarkReq, BatchOp, BatchReq, ExportPageImageReq,
+    ExportReq, FindReq, FontInspectReq, GenerateFontSetReq, GuideReq, InspectVisualReq,
+    MeasureReq, OpenPdfReq, PedeEfMcpServer, ReplaceReq, ScanCodesReq, SetMetadataReq, TargetReq,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
@@ -75,13 +76,25 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
 
     let server = PedeEfMcpServer::new();
     let tools = server.tool_router.list_all();
-    assert_eq!(tools.len(), 37, "expected 37 MCP tools in v0.2.0, got {}", tools.len());
+    assert_eq!(tools.len(), 49, "expected 49 MCP tools in v0.3.0, got {}", tools.len());
     for required in [
         "pdf_extract_font",
         "pdf_ocr_page",
         "pdf_add_watermark",
         "pdf_reorder_layers",
         "pdf_export_page_image",
+        "pdf_guide",
+        "pdf_inspect_visual",
+        "pdf_find",
+        "pdf_replace",
+        "pdf_add_shape",
+        "pdf_add_svg",
+        "pdf_change_text_font",
+        "pdf_transform_objects",
+        "pdf_extract_image_mode",
+        "pdf_scan_codes",
+        "pdf_measure",
+        "pdf_batch",
     ] {
         assert!(
             tools.iter().any(|t| t.name == required),
@@ -97,7 +110,17 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
         }))
         .await
         .unwrap();
-    assert!(open_res.contains("\"page_count\": 1"));
+    // Compact single-line JSON output (no pretty indentation whitespace) saves tokens
+    assert!(!open_res.contains('\n'), "MCP output should be compact single-line JSON");
+    assert!(open_res.contains("\"page_count\":1"));
+
+    let guide_res = server
+        .pdf_guide(Parameters(GuideReq {
+            category: Some("batch".into()),
+        }))
+        .await
+        .unwrap();
+    assert!(guide_res.contains("workflow") && guide_res.contains("coords"));
 
     let inspect_res = server
         .pdf_inspect(Parameters(TargetReq {
@@ -200,7 +223,7 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
         }))
         .await
         .unwrap();
-    assert!(wm_res.contains("\"watermarked_pages\": 1"));
+    assert!(wm_res.contains("\"watermarked_pages\":1"));
 
     // Export page 0 as WebP image via MCP tool
     let out_webp = dir.join("page0.webp");
@@ -214,8 +237,150 @@ async fn mcp_router_lists_all_tools_and_runs_end_to_end() {
         }))
         .await
         .unwrap();
-    assert!(img_res.contains("\"format\": \"webp\""));
+    assert!(img_res.contains("\"format\":\"webp\""));
     assert!(out_webp.is_file());
+
+    // Add SVG + Shape + Batch ops + Measure + Find + Visual Inspect + QR scan check
+    let svg_res = server
+        .pdf_add_svg(Parameters(AddSvgReq {
+            target: "doc1".into(),
+            page_index: 0,
+            svg_path: None,
+            svg_markup: Some("<svg width=\"80\" height=\"40\"><rect x=\"0\" y=\"0\" width=\"80\" height=\"40\" fill=\"#2288ff\"/></svg>".into()),
+            x_pt: 72.0,
+            y_pt: 300.0,
+            width_pt: None,
+            height_pt: None,
+            output_path: None,
+        }))
+        .await
+        .unwrap();
+    assert!(svg_res.contains("width_pt"));
+
+    let shape_res = server
+        .pdf_add_shape(Parameters(AddShapeReq {
+            target: "doc1".into(),
+            page_index: 0,
+            shape_kind: "rounded_rect".into(),
+            x_pt: 200.0,
+            y_pt: 300.0,
+            width_pt: 90.0,
+            height_pt: 45.0,
+            fill_rgba: Some([20, 140, 220, 255]),
+            stroke_rgba: None,
+            stroke_width_pt: Some(1.5),
+            corner_radius_pt: Some(8.0),
+            output_path: None,
+        }))
+        .await
+        .unwrap();
+    assert!(shape_res.contains("rounded_rect"));
+
+    let batch_res = server
+        .pdf_batch(Parameters(BatchReq {
+            target: "doc1".into(),
+            ops: vec![
+                BatchOp::SetMetadata {
+                    title: Some("Batched Title".into()),
+                    author: None,
+                    subject: None,
+                    keywords: None,
+                },
+                BatchOp::AddLink {
+                    page_index: 0,
+                    rect: [72.0, 300.0, 152.0, 340.0],
+                    uri: Some("https://example.org".into()),
+                    goto_page: None,
+                },
+            ],
+            output_path: None,
+        }))
+        .await
+        .unwrap();
+    assert!(batch_res.contains("\"executed_ops\":2"));
+
+    let meas_res = server
+        .pdf_measure(Parameters(MeasureReq {
+            target: None,
+            page_index: None,
+            p1_pt: Some([0.0, 0.0]),
+            p2_pt: Some([72.0, 0.0]),
+            object_index_a: None,
+            object_index_b: None,
+            unit: Some("mm".into()),
+        }))
+        .await
+        .unwrap();
+    let mv: serde_json::Value = serde_json::from_str(&meas_res).unwrap();
+    assert!((mv["distance"].as_f64().unwrap() - 25.4).abs() < 1e-4);
+    assert!((mv["distance_px_96dpi"].as_f64().unwrap() - 96.0).abs() < 1e-4);
+
+    let vis_res = server
+        .pdf_inspect_visual(Parameters(InspectVisualReq {
+            target: "doc1".into(),
+            page_index: 0,
+            kind: Some("text".into()),
+            offset: Some(0),
+            limit: Some(5),
+        }))
+        .await
+        .unwrap();
+    assert!(vis_res.contains("objects"));
+
+    let find_res = server
+        .pdf_find(Parameters(FindReq {
+            target: "doc1".into(),
+            target_kind: Some("text".into()),
+            match_mode: Some("content".into()),
+            query: Some("Hello".into()),
+            case_sensitive: Some(false),
+            font_filter: None,
+            size_min: None,
+            size_max: None,
+            color_rgb: None,
+            image_signature: None,
+            pages: Some(vec![0]),
+            limit: Some(10),
+        }))
+        .await
+        .unwrap();
+    assert!(find_res.contains("matches"));
+
+    let rep_res = server
+        .pdf_replace(Parameters(ReplaceReq {
+            target: "doc1".into(),
+            target_kind: "text".into(),
+            match_mode: Some("content".into()),
+            query: Some("Hello MCP".into()),
+            case_sensitive: Some(true),
+            font_filter: None,
+            size_min: None,
+            size_max: None,
+            color_filter: None,
+            image_signature: None,
+            pages: Some(vec![0]),
+            new_text: Some("Updated MCP".into()),
+            new_font_name: None,
+            new_color_rgb: None,
+            replacement_image_path: None,
+            delete_matches: None,
+            output_path: None,
+        }))
+        .await
+        .unwrap();
+    assert!(rep_res.contains("modified_count"));
+
+    let scan_res = server
+        .pdf_scan_codes(Parameters(ScanCodesReq {
+            target: "doc1".into(),
+            page_index: 0,
+            object_index: None,
+            crop_rect_pt: None,
+            dpi: Some(150),
+        }))
+        .await
+        .unwrap();
+    assert!(scan_res.contains("codes"));
 
     let _ = fs::remove_dir_all(&dir);
 }

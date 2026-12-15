@@ -34,8 +34,40 @@ pub enum IconKind {
     BoxSelect,
     Lasso,
     ShapeRect,
+    ShapeRoundedRect,
     ShapeEllipse,
+    ShapeTriangle,
+    ShapeDiamond,
+    ShapePentagon,
+    ShapeHexagon,
+    ShapeStar,
     ShapeLine,
+    ShapeArrow,
+    ShapeDoubleArrow,
+    QrScan,
+    SvgImport,
+    Search,
+    Replace,
+    SplitHorizontal,
+    SplitVertical,
+    SplitGrid,
+    LayoutSingle,
+    LayoutVertical,
+    LayoutHorizontal,
+    LayoutGrid,
+    ArrowUp,
+    ArrowDown,
+    ChevronLeft,
+    ChevronRight,
+    BringFront,
+    SendBack,
+    Swap,
+    Play,
+    Grip,
+    Angle,
+    Dot,
+    Font,
+    RawImage,
     Copy,
     Paste,
     Duplicate,
@@ -50,6 +82,9 @@ pub enum IconKind {
     Ocr,
     Watermark,
     Mcp,
+    Ruler,
+    RealScale,
+    BoxOcr,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -324,11 +359,169 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
                 egui::StrokeKind::Inside,
             );
         }
+        IconKind::ShapeRoundedRect => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.14, 0.20), p(0.86, 0.80)),
+                CornerRadius::same(4),
+                st,
+                egui::StrokeKind::Inside,
+            );
+        }
         IconKind::ShapeEllipse => {
             painter.circle_stroke(c, w * 0.36, st);
         }
+        IconKind::ShapeTriangle => {
+            painter.line(vec![p(0.50, 0.14), p(0.86, 0.84), p(0.14, 0.84), p(0.50, 0.14)], st);
+        }
+        IconKind::ShapeDiamond => {
+            painter.line(
+                vec![p(0.50, 0.12), p(0.88, 0.50), p(0.50, 0.88), p(0.12, 0.50), p(0.50, 0.12)],
+                st,
+            );
+        }
+        IconKind::ShapePentagon => {
+            let pts: Vec<Pos2> = (0..=5)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + (i % 5) as f32 * std::f32::consts::TAU / 5.0;
+                    Pos2::new(c.x + w * 0.38 * a.cos(), c.y + h * 0.38 * a.sin())
+                })
+                .collect();
+            painter.line(pts, st);
+        }
+        IconKind::ShapeHexagon => {
+            let pts: Vec<Pos2> = (0..=6)
+                .map(|i| {
+                    let a = (i % 6) as f32 * std::f32::consts::TAU / 6.0;
+                    Pos2::new(c.x + w * 0.38 * a.cos(), c.y + h * 0.38 * a.sin())
+                })
+                .collect();
+            painter.line(pts, st);
+        }
+        IconKind::ShapeStar => {
+            let pts: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let idx = i % 10;
+                    let a = -std::f32::consts::FRAC_PI_2 + idx as f32 * std::f32::consts::TAU / 10.0;
+                    let rad = if idx % 2 == 0 { 0.42 } else { 0.18 };
+                    Pos2::new(c.x + w * rad * a.cos(), c.y + h * rad * a.sin())
+                })
+                .collect();
+            painter.line(pts, st);
+        }
         IconKind::ShapeLine => {
             painter.line_segment([p(0.14, 0.82), p(0.86, 0.18)], st);
+        }
+        IconKind::ShapeArrow => {
+            painter.line_segment([p(0.14, 0.82), p(0.84, 0.16)], st);
+            painter.line(vec![p(0.50, 0.16), p(0.84, 0.16), p(0.84, 0.50)], st);
+        }
+        IconKind::ShapeDoubleArrow => {
+            painter.line_segment([p(0.16, 0.84), p(0.84, 0.16)], st);
+            painter.line(vec![p(0.54, 0.16), p(0.84, 0.16), p(0.84, 0.46)], st);
+            painter.line(vec![p(0.16, 0.54), p(0.16, 0.84), p(0.46, 0.84)], st);
+        }
+        IconKind::QrScan => {
+            painter.rect_stroke(Rect::from_min_max(p(0.14, 0.14), p(0.44, 0.44)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.56, 0.14), p(0.86, 0.44)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.14, 0.56), p(0.44, 0.86)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_filled(Rect::from_min_max(p(0.24, 0.24), p(0.34, 0.34)), 0.0, color);
+            painter.rect_filled(Rect::from_min_max(p(0.66, 0.24), p(0.76, 0.34)), 0.0, color);
+            painter.rect_filled(Rect::from_min_max(p(0.24, 0.66), p(0.34, 0.76)), 0.0, color);
+            painter.rect_filled(Rect::from_min_max(p(0.56, 0.56), p(0.70, 0.70)), 0.0, color);
+            painter.rect_filled(Rect::from_min_max(p(0.74, 0.74), p(0.86, 0.86)), 0.0, color);
+        }
+        IconKind::SvgImport => {
+            painter.line(vec![p(0.16, 0.78), p(0.44, 0.22), p(0.84, 0.64)], st);
+            painter.circle_stroke(p(0.44, 0.22), w * 0.09, st);
+            painter.line_segment([p(0.18, 0.26), p(0.40, 0.26)], st);
+            painter.line_segment([p(0.70, 0.24), p(0.90, 0.24)], st);
+            painter.line_segment([p(0.80, 0.14), p(0.80, 0.34)], st);
+        }
+        IconKind::Search => {
+            let ctr = p(0.44, 0.44);
+            painter.circle_stroke(ctr, w * 0.27, st);
+            painter.line_segment([p(0.63, 0.63), p(0.88, 0.88)], st);
+        }
+        IconKind::Replace => {
+            painter.line(vec![p(0.14, 0.34), p(0.82, 0.34), p(0.66, 0.18)], st);
+            painter.line(vec![p(0.86, 0.66), p(0.18, 0.66), p(0.34, 0.82)], st);
+        }
+        IconKind::SplitHorizontal => {
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.16), p(0.88, 0.84)), 1.0, st, egui::StrokeKind::Inside);
+            painter.line_segment([p(0.50, 0.16), p(0.50, 0.84)], st);
+        }
+        IconKind::SplitVertical => {
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.16), p(0.88, 0.84)), 1.0, st, egui::StrokeKind::Inside);
+            painter.line_segment([p(0.12, 0.50), p(0.88, 0.50)], st);
+        }
+        IconKind::SplitGrid | IconKind::LayoutGrid => {
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.12), p(0.44, 0.44)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.56, 0.12), p(0.88, 0.44)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.56), p(0.44, 0.88)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.56, 0.56), p(0.88, 0.88)), 1.0, st, egui::StrokeKind::Inside);
+        }
+        IconKind::LayoutSingle => {
+            painter.rect_stroke(Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.88)), 1.0, st, egui::StrokeKind::Inside);
+        }
+        IconKind::LayoutVertical => {
+            painter.rect_stroke(Rect::from_min_max(p(0.26, 0.10), p(0.74, 0.44)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.26, 0.56), p(0.74, 0.90)), 1.0, st, egui::StrokeKind::Inside);
+        }
+        IconKind::LayoutHorizontal => {
+            painter.rect_stroke(Rect::from_min_max(p(0.10, 0.24), p(0.44, 0.76)), 1.0, st, egui::StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_min_max(p(0.56, 0.24), p(0.90, 0.76)), 1.0, st, egui::StrokeKind::Inside);
+        }
+        IconKind::ArrowUp => {
+            painter.line_segment([p(0.50, 0.86), p(0.50, 0.18)], st);
+            painter.line(vec![p(0.24, 0.44), p(0.50, 0.16), p(0.76, 0.44)], st);
+        }
+        IconKind::ArrowDown => {
+            painter.line_segment([p(0.50, 0.14), p(0.50, 0.82)], st);
+            painter.line(vec![p(0.24, 0.56), p(0.50, 0.84), p(0.76, 0.56)], st);
+        }
+        IconKind::ChevronLeft => {
+            painter.line(vec![p(0.66, 0.20), p(0.32, 0.50), p(0.66, 0.80)], st);
+        }
+        IconKind::ChevronRight => {
+            painter.line(vec![p(0.34, 0.20), p(0.68, 0.50), p(0.34, 0.80)], st);
+        }
+        IconKind::BringFront => {
+            painter.line_segment([p(0.18, 0.14), p(0.82, 0.14)], st);
+            painter.line_segment([p(0.50, 0.88), p(0.50, 0.30)], st);
+            painter.line(vec![p(0.28, 0.50), p(0.50, 0.28), p(0.72, 0.50)], st);
+        }
+        IconKind::SendBack => {
+            painter.line_segment([p(0.18, 0.86), p(0.82, 0.86)], st);
+            painter.line_segment([p(0.50, 0.12), p(0.50, 0.70)], st);
+            painter.line(vec![p(0.28, 0.50), p(0.50, 0.72), p(0.72, 0.50)], st);
+        }
+        IconKind::Swap => {
+            painter.line(vec![p(0.14, 0.36), p(0.84, 0.36), p(0.66, 0.18)], st);
+            painter.line(vec![p(0.86, 0.64), p(0.16, 0.64), p(0.34, 0.82)], st);
+        }
+        IconKind::Play => {
+            painter.line(vec![p(0.28, 0.16), p(0.82, 0.50), p(0.28, 0.84), p(0.28, 0.16)], st);
+        }
+        IconKind::Grip => {
+            painter.line_segment([p(0.18, 0.30), p(0.82, 0.30)], st);
+            painter.line_segment([p(0.18, 0.50), p(0.82, 0.50)], st);
+            painter.line_segment([p(0.18, 0.70), p(0.82, 0.70)], st);
+        }
+        IconKind::Angle => {
+            painter.line(vec![p(0.78, 0.22), p(0.18, 0.82), p(0.84, 0.82)], st);
+            painter.line(vec![p(0.46, 0.54), p(0.56, 0.68), p(0.58, 0.82)], st);
+        }
+        IconKind::Dot => {
+            painter.circle_filled(c, w * 0.22, color);
+        }
+        IconKind::Font => {
+            painter.line(vec![p(0.18, 0.84), p(0.50, 0.16), p(0.82, 0.84)], st);
+            painter.line_segment([p(0.30, 0.62), p(0.70, 0.62)], st);
+        }
+        IconKind::RawImage => {
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.84)), 1.0, st, egui::StrokeKind::Inside);
+            painter.circle_filled(p(0.32, 0.38), w * 0.07, color);
+            painter.line(vec![p(0.16, 0.76), p(0.44, 0.50), p(0.62, 0.66), p(0.84, 0.44)], st);
         }
         IconKind::Copy => {
             painter.rect_stroke(
@@ -457,6 +650,35 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             painter.line_segment([p(0.35, 0.44), p(0.63, 0.32)], st);
             painter.line_segment([p(0.35, 0.56), p(0.63, 0.68)], st);
         }
+        IconKind::Ruler => {
+            let pts = vec![
+                p(0.10, 0.68),
+                p(0.68, 0.10),
+                p(0.90, 0.32),
+                p(0.32, 0.90),
+                p(0.10, 0.68),
+            ];
+            painter.line(pts, st);
+            painter.line_segment([p(0.26, 0.52), p(0.36, 0.62)], st);
+            painter.line_segment([p(0.40, 0.38), p(0.54, 0.52)], st);
+            painter.line_segment([p(0.54, 0.24), p(0.64, 0.34)], st);
+        }
+        IconKind::RealScale => {
+            painter.rect_stroke(Rect::from_min_max(p(0.12, 0.22), p(0.88, 0.78)), 1.5, st, egui::StrokeKind::Inside);
+            painter.line_segment([p(0.28, 0.36), p(0.28, 0.64)], st);
+            painter.line_segment([p(0.50, 0.42), p(0.50, 0.45)], st);
+            painter.line_segment([p(0.50, 0.56), p(0.50, 0.59)], st);
+            painter.line_segment([p(0.72, 0.36), p(0.72, 0.64)], st);
+        }
+        IconKind::BoxOcr => {
+            // Dashed viewfinder brackets + inner text lines (PowerToys-style Box OCR)
+            painter.line(vec![p(0.12, 0.34), p(0.12, 0.12), p(0.34, 0.12)], st);
+            painter.line(vec![p(0.66, 0.12), p(0.88, 0.12), p(0.88, 0.34)], st);
+            painter.line(vec![p(0.88, 0.66), p(0.88, 0.88), p(0.66, 0.88)], st);
+            painter.line(vec![p(0.34, 0.88), p(0.12, 0.88), p(0.12, 0.66)], st);
+            painter.line_segment([p(0.28, 0.40), p(0.72, 0.40)], st);
+            painter.line_segment([p(0.28, 0.58), p(0.62, 0.58)], st);
+        }
     }
 }
 
@@ -537,4 +759,57 @@ pub fn tool_button(
         ui.painter().galley(text_pos, galley, fg);
     }
     resp.on_hover_text(tooltip)
+}
+
+pub fn small_icon_button(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    label: &str,
+    active: bool,
+    accent: Color32,
+    tooltip: &str,
+) -> egui::Response {
+    let icon_sz = 12.0;
+    let font_id = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, ui.visuals().text_color());
+    let pad_x = 6.0;
+    let gap = if label.is_empty() { 0.0 } else { 4.0 };
+    let total_w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+    let h = 21.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&resp, active);
+        let fill = if active {
+            accent.linear_multiply(0.24)
+        } else {
+            visuals.weak_bg_fill
+        };
+        let stroke = if active {
+            Stroke::new(1.0, accent)
+        } else {
+            visuals.bg_stroke
+        };
+        ui.painter()
+            .rect(rect, CornerRadius::same(3), fill, stroke, egui::StrokeKind::Inside);
+        let fg = if active { accent } else { visuals.fg_stroke.color };
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+            Vec2::splat(icon_sz),
+        );
+        draw_icon(ui.painter(), icon_rect, kind, fg);
+        if !label.is_empty() {
+            let text_pos = Pos2::new(
+                icon_rect.right() + gap,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, fg);
+        }
+    }
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
 }

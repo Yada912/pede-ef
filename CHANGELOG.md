@@ -2,6 +2,37 @@
 
 All notable changes to **pede-ef** are documented here.
 
+## [v0.3.0] - 2026-12-15
+
+### Highlights
+- **Ribbon Command Search (`Ctrl+K`), User Guide Startup Modal & About Dialog**:
+  - Added a live command search bar directly beside **View / Panels** (`Ctrl+K`) covering tools, dockable panels, OCR modes, transforms/alignments, page layouts, file actions, and Help modals (`guide_about.rs`).
+  - Added a categorized, searchable **User Guide & Examples** modal that opens automatically on first launch with a persistent **"Show User Guide on startup"** toggle (synced with **Settings -> Startup & Help**) plus an **About pede-ef** dialog under the new **Help** menu.
+- **3-Mode OCR Overhaul & Box OCR Drag-Box Word Selection**:
+  - Added pre-OCR `CatmullRom` upscaling, 2nd–92nd percentile contrast normalization, and unsharp masking (`run_ocr_enhanced`) before Windows OCR recognition.
+  - **Mode 1 (Approximate Font + Scan Mimicry)**: Places reading-order text blocks matched to the nearest embedded/system font.
+  - **Mode 2 (Synthesized Vector/Raster `.ttf`)**: Builds a TrueType glyph font (`glyph_font.rs`) from vector paths or upscaled/despeckled glyph crops with automatic per-block fallback to the closest font whenever a character is absent.
+  - **Mode 3 (Cropped Scan Glyphs)**: Reworked `glyph_atlas.rs` with alpha-decontaminated character sprites, weighted valley segmentation, 4-edge bilinear background cloning, authentic clean initial line stamps, baseline-accurate glyph composition, and proportional PDF field resizing when editing scanned text fields.
+  - **Box OCR Region Copy**: Capture any screen region of a page, then drag a marquee box directly over detected words (or single-click / double-click lines) and copy selected or all recognized text cleanly.
+- **4-Edge Calibrated Rulers, 1:1 Physical Scale & Measurements Panel**:
+  - Added continuous 4-edge rulers across all document views supporting `mm`, `cm`, `in`, `pt`, and `px`.
+  - Added point-to-point distance **Measure** tool (`M`), Win32 `GetDeviceCaps` EDID PPI auto-detection + 50 mm physical calibration ruler bar, and one-click **1:1 Real Size Zoom**.
+  - Added a dedicated **Measurements** dockable panel to inspect, copy values, jump to, delete, or align measurement endpoints against selected objects.
+- **Simultaneous Multi-View Splits, Custom Grid Layouts & Drag-to-View**:
+  - Split the canvas into resizable **Side-by-Side**, **Top-Bottom**, or **Quad** document views, switch page arrangements between **Vertical**, **Horizontal**, or right-click configurable **Grid** columns/tiling, and drag pages from the **Pages** panel onto any view.
+  - Enforced aspect-preserving rendering for page thumbnails, canvases, and dropped images (no stretching).
+- **Multi-Page Find & Replace (`Ctrl+F`), Font Viewer & Grouped Font Picker**:
+  - Added floating-by-default dockable **Find & Replace** panel (`Ctrl+F`) to search and replace by text content, font/style, colors, vectors, or images across filtered page ranges.
+  - Upgraded the **Fonts** panel into an interactive **Font Viewer** displaying document, synthesized/scanned, and system font families with page usage, style variants, and glyph previews, plus a grouped font selector in the Inspector.
+- **11 Vector Shapes, Pure-Rust SVG Importer, 3-Mode Image Extraction & QR/Barcode Scanner**:
+  - Added 11 parametric vector shape primitives with fill/outline styling, a pure-Rust SVG path importer (`svg.rs`), recursive Form XObject image extraction (`RawOriginal`, `ProcessedTransparent`, `ProcessedWhiteBg`), selection-attached hyperlinks, and right-click QR & 1D/2D barcode scanning (`rxing`).
+- **Universal Copy/Cut/Paste, Drag & Drop, Panel Polish & Rendering Bug Fixes**:
+  - Handled `egui::Event::Copy/Cut/Paste/PasteImage` globally with active-item highlighting in **Clipboard**, external file drag-and-drop overlays, a merge live preview, wrapping **Tools** buttons, and independent scrolling per panel.
+  - Transformed object clip paths alongside affine moves/scales/rotations (`FPDFPageObj_TransformClipPath`) so moved objects never get cropped, and snapshotted/restored explicit `Text`/`Path` paint attributes (`SavedObjPaint`) across layer reordering and font switches so object colors never bleed across Z-order layers.
+- **49 MCP Tools & AI-Assisted Contributor Guides**:
+  - Expanded `pede-ef-mcp` from **37 -> 49** token-optimized tools (adding `pdf_guide`, `pdf_batch`, `pdf_find`, `pdf_replace`, `pdf_inspect_visual`, `pdf_add_shape`, `pdf_add_svg`, `pdf_transform_objects`, `pdf_extract_image_mode`, `pdf_change_text_font`, `pdf_scan_codes`, and `pdf_measure`).
+  - Added `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/pede-ef.mdc`, `docs/ARCHITECTURE.md`, and `docs/MCP_AGENT_GUIDE.md`.
+
 ## [v0.2.0] - 2026-12-09
 
 ### Highlights

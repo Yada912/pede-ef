@@ -1,9 +1,14 @@
+use image::{ImageBuffer, ImageEncoder, Rgba};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream};
 use pede_ef_core::ops::export::save_document_to_bytes;
+use pede_ef_core::ops::fonts::parse_sfnt_cmap_codepoints;
+use pede_ef_core::ops::images::{add_image_to_page, ImagePlacement};
+use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec};
+use pede_ef_render::glyph_font::{generate_scanned_glyph_ttf, BinaryGlyph};
 use pede_ef_render::{
-    AlignEdge, HybridRenderer, ObjectStyleUpdate, ObjectTransform, RenderCache, ShapeKind,
-    ShapeSpec, TileCacheKey, VisualObjectKind,
+    AlignEdge, HybridRenderer, ImageExtractMode, ObjectStyleUpdate, ObjectTransform, RenderCache,
+    ShapeKind, ShapeSpec, TileCacheKey, VisualObjectKind,
 };
 
 fn make_sample_pdf() -> Vec<u8> {
@@ -264,6 +269,7 @@ fn shapes_group_style_transforms_and_cross_doc_paste() {
                 fill_rgba: Some([10, 200, 120, 255]),
                 stroke_rgba: Some([20, 30, 40, 255]),
                 stroke_width_pt: 2.0,
+                corner_radius_pt: 6.0,
             },
         )
         .unwrap();
@@ -450,4 +456,382 @@ fn layer_reordering_all_image_exports_and_ocr_arrangement() {
         &["CourierNew".into()],
     );
     assert!(mono_blocks[0].font_name.contains("Courier"));
+}
+
+#[test]
+fn shapes_font_switching_raw_images_and_scanned_glyph_ttf() {
+    let renderer = HybridRenderer::new();
+    if !renderer.is_pdfium_active() {
+        return;
+    }
+
+    // 1. Add all 11 ShapeKinds
+    let mut bytes = make_sample_pdf();
+    let initial_count = renderer.inspect_page_visual_objects(&bytes, 0).unwrap().objects.len();
+    for (idx, &kind) in ShapeKind::all().iter().enumerate() {
+        let spec = ShapeSpec {
+            kind,
+            x_pt: 40.0 + (idx % 4) as f64 * 120.0,
+            y_pt: 200.0 + (idx / 4) as f64 * 90.0,
+            width_pt: 80.0,
+            height_pt: 55.0,
+            fill_rgba: Some([30, 120, 240, 255]),
+            stroke_rgba: Some([10, 20, 40, 255]),
+            stroke_width_pt: 1.5,
+            corner_radius_pt: 10.0,
+        };
+        bytes = renderer.add_shape_object(&bytes, 0, &spec).unwrap();
+    }
+    let after_shapes = renderer.inspect_page_visual_objects(&bytes, 0).unwrap();
+    assert!(
+        after_shapes.objects.len() >= initial_count + ShapeKind::all().len(),
+        "Expected all {} shapes added",
+        ShapeKind::all().len()
+    );
+
+    // 2. Add text box, synthesize a real glyph .ttf from scanned bitmaps, validate cmap, and switch font
+    let mut glyphs = std::collections::BTreeMap::new();
+    glyphs.insert(
+        'A',
+        BinaryGlyph {
+            width: 8,
+            height: 10,
+            mask: vec![true; 80],
+            descent_ratio: 0.0,
+        },
+    );
+    glyphs.insert(
+        'B',
+        BinaryGlyph {
+            width: 8,
+            height: 10,
+            mask: vec![true; 80],
+            descent_ratio: 0.0,
+        },
+    );
+    let synth = generate_scanned_glyph_ttf(&glyphs, "PedeScanTest").unwrap();
+    let codepoints = parse_sfnt_cmap_codepoints(&synth.ttf_bytes).unwrap();
+    assert!(codepoints.contains(&'A') && codepoints.contains(&'B'));
+
+    let mut doc = Document::load_mem(&bytes).unwrap();
+    add_text_box(
+        &mut doc,
+        0,
+        &TextBoxSpec {
+            x_pt: 60.0,
+            y_pt: 620.0,
+            width_pt: 220.0,
+            height_pt: 40.0,
+            text: "AB".into(),
+            font_name: "Helvetica".into(),
+            font_size: 16.0,
+            color_rgb: [0, 0, 0],
+            bg_color_rgb: None,
+            border_color_rgb: None,
+            rotation_deg: 0.0,
+            align: TextAlign::Left,
+        },
+    )
+    .unwrap();
+    let mut img = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(8, 8);
+    for y in 0..8 {
+        for x in 0..8 {
+            let alpha = if x >= 2 && x <= 5 && y >= 2 && y <= 5 { 255 } else { 0 };
+            img.put_pixel(x, y, Rgba([25, 160, 80, alpha]));
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut png_bytes))
+        .write_image(&img, 8, 8, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    add_image_to_page(
+        &mut doc,
+        0,
+        &png_bytes,
+        ImagePlacement {
+            x_pt: 320.0,
+            y_pt: 600.0,
+            width_pt: 64.0,
+            height_pt: 64.0,
+            rotation_deg: 0.0,
+        },
+    )
+    .unwrap();
+    let bytes_with_extras = save_document_to_bytes(&mut doc).unwrap();
+
+    let inspected = renderer.inspect_page_visual_objects(&bytes_with_extras, 0).unwrap();
+    let text_idx = inspected
+        .objects
+        .iter()
+        .find(|o| o.kind == VisualObjectKind::Text)
+        .expect("Expected text object")
+        .object_index;
+
+    // Switch text object font to standard Courier AND custom synthesized TTF
+    let bytes_courier = renderer
+        .change_text_objects_font(&bytes_with_extras, 0, &[text_idx], "Courier-Bold", None)
+        .unwrap();
+    let after_courier = renderer
+        .inspect_page_visual_objects(&bytes_courier, 0)
+        .unwrap();
+    let courier_text_idx = after_courier
+        .objects
+        .iter()
+        .find(|o| o.kind == VisualObjectKind::Text)
+        .expect("Expected text object after switching to Courier-Bold")
+        .object_index;
+    let bytes_custom_font = renderer
+        .change_text_objects_font(
+            &bytes_courier,
+            0,
+            &[courier_text_idx],
+            "PedeScanTest",
+            Some(&synth.ttf_bytes),
+        )
+        .unwrap();
+    let after_font = renderer
+        .inspect_page_visual_objects(&bytes_custom_font, 0)
+        .unwrap();
+    assert!(after_font
+        .objects
+        .iter()
+        .any(|o| o.kind == VisualObjectKind::Text));
+
+    // Extract visual image across all 3 modes
+    let img_idx = after_font
+        .objects
+        .iter()
+        .find(|o| o.kind == VisualObjectKind::Image)
+        .expect("Expected image object")
+        .object_index;
+    let raw = renderer
+        .extract_visual_image(&bytes_custom_font, 0, img_idx, ImageExtractMode::RawOriginal)
+        .unwrap();
+    let trans = renderer
+        .extract_visual_image(
+            &bytes_custom_font,
+            0,
+            img_idx,
+            ImageExtractMode::ProcessedTransparent,
+        )
+        .unwrap();
+    let white = renderer
+        .extract_visual_image(
+            &bytes_custom_font,
+            0,
+            img_idx,
+            ImageExtractMode::ProcessedWhiteBg,
+        )
+        .unwrap();
+    assert!(!raw.bytes.is_empty());
+    assert!(trans.has_transparency);
+    assert!(!white.has_transparency);
+}
+
+#[test]
+fn moving_clipped_object_does_not_crop_pixels() {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let ops = vec![
+        Operation::new("q", vec![]),
+        Operation::new(
+            "re",
+            vec![
+                Object::Real(20.0),
+                Object::Real(20.0),
+                Object::Real(40.0),
+                Object::Real(40.0),
+            ],
+        ),
+        Operation::new("W", vec![]),
+        Operation::new("n", vec![]),
+        Operation::new(
+            "rg",
+            vec![Object::Real(0.95), Object::Real(0.1), Object::Real(0.1)],
+        ),
+        Operation::new(
+            "re",
+            vec![
+                Object::Real(20.0),
+                Object::Real(20.0),
+                Object::Real(40.0),
+                Object::Real(40.0),
+            ],
+        ),
+        Operation::new("f", vec![]),
+        Operation::new("Q", vec![]),
+    ];
+    let encoded = Content { operations: ops }.encode().unwrap();
+    let cid = doc.add_object(Object::Stream(Stream::new(Dictionary::new(), encoded)));
+
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Reference(pages_id));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(200),
+            Object::Integer(200),
+        ]),
+    );
+    page.set("Contents", Object::Reference(cid));
+    let pid = doc.add_object(Object::Dictionary(page));
+
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Reference(pid)]));
+    pages.set("Count", Object::Integer(1));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let mut cat = Dictionary::new();
+    cat.set("Type", Object::Name(b"Catalog".to_vec()));
+    cat.set("Pages", Object::Reference(pages_id));
+    let cat_id = doc.add_object(Object::Dictionary(cat));
+    doc.trailer.set("Root", Object::Reference(cat_id));
+    let pdf = save_document_to_bytes(&mut doc).unwrap();
+
+    let renderer = HybridRenderer::new();
+    let inspected = renderer.inspect_page_visual_objects(&pdf, 0).unwrap();
+    let path_idx = inspected
+        .objects
+        .iter()
+        .find(|o| o.kind == VisualObjectKind::Path)
+        .expect("Expected clipped path object")
+        .object_index;
+
+    let moved = renderer
+        .transform_page_objects(
+            &pdf,
+            0,
+            &[path_idx],
+            ObjectTransform::Translate {
+                dx_pt: 90.0,
+                dy_pt: 50.0,
+            },
+        )
+        .unwrap();
+
+    let frame = renderer.render_page_at_dpi(&moved, 0, 72, false).unwrap();
+    if renderer.is_pdfium_active() {
+        // Moved rect covers x: 110..150, y_pt: 70..110 => image y = 90..130 (bottom-up flip)
+        let cx = ((130 * frame.width as usize) / 200).min(frame.width as usize - 1);
+        let cy = ((110 * frame.height as usize) / 200).min(frame.height as usize - 1);
+        let off = (cy * frame.width as usize + cx) * 4;
+        let [r, g, b, _] = [
+            frame.rgba[off],
+            frame.rgba[off + 1],
+            frame.rgba[off + 2],
+            frame.rgba[off + 3],
+        ];
+        assert!(
+            r > 180 && g < 80 && b < 80,
+            "expected moved clipped red square pixels to remain visible, got rgba=({r},{g},{b})"
+        );
+    }
+}
+
+#[test]
+fn reordering_layers_preserves_object_colors() {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let ops = vec![
+        Operation::new("q", vec![]),
+        Operation::new(
+            "rg",
+            vec![Object::Real(0.92), Object::Real(0.12), Object::Real(0.12)],
+        ),
+        Operation::new(
+            "re",
+            vec![
+                Object::Real(20.0),
+                Object::Real(120.0),
+                Object::Real(40.0),
+                Object::Real(40.0),
+            ],
+        ),
+        Operation::new("f", vec![]),
+        Operation::new("Q", vec![]),
+        Operation::new("q", vec![]),
+        Operation::new(
+            "rg",
+            vec![Object::Real(0.12), Object::Real(0.25), Object::Real(0.92)],
+        ),
+        Operation::new(
+            "re",
+            vec![
+                Object::Real(120.0),
+                Object::Real(40.0),
+                Object::Real(40.0),
+                Object::Real(40.0),
+            ],
+        ),
+        Operation::new("f", vec![]),
+        Operation::new("Q", vec![]),
+    ];
+    let encoded = Content { operations: ops }.encode().unwrap();
+    let cid = doc.add_object(Object::Stream(Stream::new(Dictionary::new(), encoded)));
+
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Reference(pages_id));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(200),
+            Object::Integer(200),
+        ]),
+    );
+    page.set("Contents", Object::Reference(cid));
+    let pid = doc.add_object(Object::Dictionary(page));
+
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Reference(pid)]));
+    pages.set("Count", Object::Integer(1));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let mut cat = Dictionary::new();
+    cat.set("Type", Object::Name(b"Catalog".to_vec()));
+    cat.set("Pages", Object::Reference(pages_id));
+    let cat_id = doc.add_object(Object::Dictionary(cat));
+    doc.trailer.set("Root", Object::Reference(cat_id));
+    let pdf = save_document_to_bytes(&mut doc).unwrap();
+
+    let renderer = HybridRenderer::new();
+    let inspected = renderer.inspect_page_visual_objects(&pdf, 0).unwrap();
+    let mut indices: Vec<usize> = inspected.objects.iter().map(|o| o.object_index).collect();
+    assert!(indices.len() >= 2);
+    indices.reverse();
+
+    let reordered = renderer.reorder_page_objects(&pdf, 0, &indices).unwrap();
+    let frame = renderer
+        .render_page_at_dpi(&reordered, 0, 72, false)
+        .unwrap();
+    if renderer.is_pdfium_active() {
+        let rx = (40 * frame.width as usize) / 200;
+        let ry = (60 * frame.height as usize) / 200;
+        let roff = (ry * frame.width as usize + rx) * 4;
+        assert!(
+            frame.rgba[roff] > 180 && frame.rgba[roff + 2] < 80,
+            "red rect color drifted after reorder: ({},{},{})",
+            frame.rgba[roff],
+            frame.rgba[roff + 1],
+            frame.rgba[roff + 2]
+        );
+
+        let bx = (140 * frame.width as usize) / 200;
+        let by = (140 * frame.height as usize) / 200;
+        let boff = (by * frame.width as usize + bx) * 4;
+        assert!(
+            frame.rgba[boff + 2] > 180 && frame.rgba[boff] < 80,
+            "blue rect color drifted after reorder: ({},{},{})",
+            frame.rgba[boff],
+            frame.rgba[boff + 1],
+            frame.rgba[boff + 2]
+        );
+    }
 }

@@ -1,4 +1,4 @@
-use crate::icons::{icon_button, tool_button, IconKind};
+use crate::icons::{icon_button, small_icon_button, tool_button, IconKind};
 use crate::state::{AppState, MergeEntry, MergeEntrySource, PaperUnit};
 use crate::theme::to_color32;
 use crate::widgets::draw_drop_overlay;
@@ -179,7 +179,7 @@ pub fn show_pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                 ui.selectable_value(&mut state.custom_paper_unit, u, u.label());
                             }
                         });
-                    if ui.small_button("↔ Swap").on_hover_text("Swap width and height").clicked() {
+                    if small_icon_button(ui, IconKind::Swap, "Swap", false, accent, "Swap width and height").clicked() {
                         std::mem::swap(&mut state.custom_paper_w, &mut state.custom_paper_h);
                         w_val = state.custom_paper_unit.from_pt(state.custom_paper_w);
                         h_val = state.custom_paper_unit.from_pt(state.custom_paper_h);
@@ -836,8 +836,8 @@ pub fn show_merge_modal(ctx: &egui::Context, state: &mut AppState) {
 
     egui::Window::new("Combine / Merge PDFs, Open Tabs & Images")
         .open(&mut open)
-        .default_width(720.0)
-        .min_width(500.0)
+        .default_width(980.0)
+        .min_width(680.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.label("Combine live open tabs, PDF files, or image files in any order. Double-click or drag tabs here to include live edits.");
@@ -877,7 +877,7 @@ pub fn show_merge_modal(ctx: &egui::Context, state: &mut AppState) {
                         }
                     }
                 }
-                ui.menu_button("+ Add Open Tab ▾", |ui| {
+                ui.menu_button("+ Add Open Tab", |ui| {
                     for slot in &state.tabs {
                         let has_doc = state.live_tab_bytes(slot.id).is_some();
                         if has_doc && ui.button(&slot.title).clicked() {
@@ -892,6 +892,7 @@ pub fn show_merge_modal(ctx: &egui::Context, state: &mut AppState) {
                 });
                 if !state.merge_entries.is_empty() && ui.button("Clear").clicked() {
                     state.merge_entries.clear();
+                    state.merge_preview_textures.clear();
                 }
             });
             ui.separator();
@@ -902,57 +903,66 @@ pub fn show_merge_modal(ctx: &egui::Context, state: &mut AppState) {
             let tab_titles: std::collections::HashMap<u64, String> =
                 state.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
 
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                if state.merge_entries.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("Drop PDFs, images, or drag an Open Document Tab here.");
-                    });
-                }
-                for (i, entry) in state.merge_entries.iter_mut().enumerate() {
-                    if let MergeEntrySource::OpenTab(tid) = entry.source {
-                        if let Some(cur_title) = tab_titles.get(&tid) {
-                            entry.display_name = cur_title.clone();
+            ui.columns(2, |cols| {
+                cols[0].strong("Source Order & Page Selection");
+                egui::ScrollArea::vertical()
+                    .id_salt("merge_queue_scroll")
+                    .max_height(340.0)
+                    .show(&mut cols[0], |ui| {
+                        if state.merge_entries.is_empty() {
+                            ui.centered_and_justified(|ui| {
+                                ui.label("Drop PDFs, images, or drag an Open Document Tab here.");
+                            });
                         }
-                    }
-                    ui.horizontal(|ui| {
-                        ui.monospace(format!("{}.", i + 1));
-                        let tag = match &entry.source {
-                            MergeEntrySource::OpenTab(_) => "[Live Tab]",
-                            MergeEntrySource::PdfFile(_) => "[PDF]",
-                            MergeEntrySource::ImageFile(_) => "[Image]",
-                        };
-                        ui.colored_label(accent, tag);
-                        let path_w = (ui.available_width() - 255.0).max(160.0);
-                        match &mut entry.source {
-                            MergeEntrySource::OpenTab(_) => {
-                                ui.add_sized([path_w, 22.0], egui::Label::new(&entry.display_name).truncate());
+                        for (i, entry) in state.merge_entries.iter_mut().enumerate() {
+                            if let MergeEntrySource::OpenTab(tid) = entry.source {
+                                if let Some(cur_title) = tab_titles.get(&tid) {
+                                    entry.display_name = cur_title.clone();
+                                }
                             }
-                            MergeEntrySource::PdfFile(p) | MergeEntrySource::ImageFile(p) => {
-                                ui.add(egui::TextEdit::singleline(p).desired_width(path_w))
-                                    .on_hover_text(p.as_str());
-                            }
-                        }
-                        if matches!(entry.source, MergeEntrySource::ImageFile(_)) {
-                            ui.add_sized([92.0, 22.0], egui::Label::new("Image Page"));
-                        } else {
-                            ui.label("Pages:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut entry.pages_spec)
-                                    .desired_width(76.0)
-                                    .hint_text("all"),
-                            );
-                        }
-                        if ui.small_button("↑").clicked() && i > 0 {
-                            swap_action = Some((i, -1));
-                        }
-                        if ui.small_button("↓").clicked() && i + 1 < len {
-                            swap_action = Some((i, 1));
-                        }
-                        if ui.small_button("×").clicked() {
-                            remove_idx = Some(i);
+                            ui.horizontal(|ui| {
+                                ui.monospace(format!("{}.", i + 1));
+                                let tag = match &entry.source {
+                                    MergeEntrySource::OpenTab(_) => "[Live Tab]",
+                                    MergeEntrySource::PdfFile(_) => "[PDF]",
+                                    MergeEntrySource::ImageFile(_) => "[Image]",
+                                };
+                                ui.colored_label(accent, tag);
+                                let path_w = (ui.available_width() - 210.0).max(110.0);
+                                match &mut entry.source {
+                                    MergeEntrySource::OpenTab(_) => {
+                                        ui.add_sized([path_w, 22.0], egui::Label::new(&entry.display_name).truncate());
+                                    }
+                                    MergeEntrySource::PdfFile(p) | MergeEntrySource::ImageFile(p) => {
+                                        ui.add(egui::TextEdit::singleline(p).desired_width(path_w))
+                                            .on_hover_text(p.as_str());
+                                    }
+                                }
+                                if matches!(entry.source, MergeEntrySource::ImageFile(_)) {
+                                    ui.add_sized([68.0, 22.0], egui::Label::new("Image"));
+                                } else {
+                                    ui.label("Pages:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut entry.pages_spec)
+                                            .desired_width(58.0)
+                                            .hint_text("all"),
+                                    );
+                                }
+                                if small_icon_button(ui, IconKind::ArrowUp, "", false, accent, "Move up").clicked() && i > 0 {
+                                    swap_action = Some((i, -1));
+                                }
+                                if small_icon_button(ui, IconKind::ArrowDown, "", false, accent, "Move down").clicked() && i + 1 < len {
+                                    swap_action = Some((i, 1));
+                                }
+                                if small_icon_button(ui, IconKind::Trash, "", false, accent, "Remove").clicked() {
+                                    remove_idx = Some(i);
+                                }
+                            });
                         }
                     });
-                }
+
+                cols[1].strong("Live Scrollable Final Result Preview");
+                render_merge_result_preview(ctx, &mut cols[1], state, accent);
             });
 
             if let Some((i, dir)) = swap_action {
@@ -1020,6 +1030,170 @@ pub fn show_merge_modal(ctx: &egui::Context, state: &mut AppState) {
 
     if !open {
         state.show_merge_modal = false;
+    }
+}
+
+fn render_merge_result_preview(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: egui::Color32,
+) {
+    let entries = state.merge_entries.clone();
+    if entries.is_empty() {
+        ui.label("Final merged page sequence will preview here.");
+        return;
+    }
+
+    let mut preview_slots: Vec<(String, String, Option<Vec<u8>>, usize, bool)> = Vec::new();
+    for entry in &entries {
+        match &entry.source {
+            MergeEntrySource::OpenTab(tid) => {
+                if let Some(bytes) = state.live_tab_bytes(*tid) {
+                    let count = lopdf::Document::load_mem(&bytes)
+                        .map(|d| d.get_pages().len())
+                        .unwrap_or(1)
+                        .max(1);
+                    let pages: Vec<usize> = parse_page_list(&entry.pages_spec)
+                        .unwrap_or_else(|| (0..count).collect())
+                        .into_iter()
+                        .filter(|&p| p < count)
+                        .collect();
+                    let key_base = format!("tab:{tid}:{}", bytes.len());
+                    for (idx, p) in pages.into_iter().enumerate() {
+                        preview_slots.push((
+                            key_base.clone(),
+                            format!("{} · p.{}", entry.display_name, p + 1),
+                            if idx == 0 { Some(bytes.to_vec()) } else { None },
+                            p,
+                            false,
+                        ));
+                    }
+                }
+            }
+            MergeEntrySource::PdfFile(path) => {
+                if let Ok(bytes) = std::fs::read(path) {
+                    let count = lopdf::Document::load_mem(&bytes)
+                        .map(|d| d.get_pages().len())
+                        .unwrap_or(1)
+                        .max(1);
+                    let pages: Vec<usize> = parse_page_list(&entry.pages_spec)
+                        .unwrap_or_else(|| (0..count).collect())
+                        .into_iter()
+                        .filter(|&p| p < count)
+                        .collect();
+                    let key_base = format!("pdf:{path}");
+                    for p in pages {
+                        preview_slots.push((
+                            key_base.clone(),
+                            format!("{} · p.{}", entry.display_name, p + 1),
+                            None,
+                            p,
+                            false,
+                        ));
+                    }
+                }
+            }
+            MergeEntrySource::ImageFile(path) => {
+                preview_slots.push((
+                    format!("img:{path}"),
+                    format!("{} · Image", entry.display_name),
+                    None,
+                    0,
+                    true,
+                ));
+            }
+        }
+    }
+
+    ui.small(format!("Output pages: {}", preview_slots.len()));
+    let mut rendered_this_frame = 0usize;
+    let mut need_more = false;
+    let mut loaded_pdfs: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+
+    egui::ScrollArea::vertical()
+        .id_salt("merge_preview_scroll")
+        .max_height(330.0)
+        .show(ui, |ui| {
+            for (out_idx, (key_base, label, inline_bytes, src_pg, is_img)) in
+                preview_slots.iter().enumerate()
+            {
+                let cache_key = (key_base.clone(), *src_pg);
+                if !state.merge_preview_textures.contains_key(&cache_key) && rendered_this_frame < 3 {
+                    let rgba_opt = if *is_img {
+                        let path = key_base.strip_prefix("img:").unwrap_or("");
+                        std::fs::read(path).ok().and_then(|b| {
+                            image::load_from_memory(&b).ok().map(|im| {
+                                let th = im.thumbnail(140, 180).to_rgba8();
+                                (th.width(), th.height(), th.into_raw())
+                            })
+                        })
+                    } else {
+                        let pdf_bytes_opt = if let Some(b) = inline_bytes {
+                            Some(b.clone())
+                        } else if let Some(cached) = loaded_pdfs.get(key_base) {
+                            Some(cached.clone())
+                        } else if let Some(path) = key_base.strip_prefix("pdf:") {
+                            if let Ok(b) = std::fs::read(path) {
+                                loaded_pdfs.insert(key_base.clone(), b.clone());
+                                Some(b)
+                            } else {
+                                None
+                            }
+                        } else if let Some(tid_str) = key_base
+                            .strip_prefix("tab:")
+                            .and_then(|s| s.split(':').next())
+                            .and_then(|n| n.parse::<u64>().ok())
+                        {
+                            state.live_tab_bytes(tid_str).map(|a| a.to_vec())
+                        } else {
+                            None
+                        };
+                        pdf_bytes_opt.and_then(|b| {
+                            state
+                                .renderer
+                                .render_thumbnail_bytes(&b, *src_pg, 140)
+                                .ok()
+                                .map(|f| (f.width, f.height, f.rgba))
+                        })
+                    };
+                    if let Some((w, h, rgba)) = rgba_opt {
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                            [w as usize, h as usize],
+                            &rgba,
+                        );
+                        let tex = ctx.load_texture(
+                            format!("merge_prev_{}_{}", key_base, src_pg),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        state.merge_preview_textures.insert(cache_key.clone(), tex);
+                        rendered_this_frame += 1;
+                    }
+                } else if !state.merge_preview_textures.contains_key(&cache_key) {
+                    need_more = true;
+                }
+
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("#{}", out_idx + 1));
+                        if let Some(tex) = state.merge_preview_textures.get(&cache_key) {
+                            let sz = tex.resolution_vec2();
+                            let scale = (96.0 / sz.y.max(1.0)).min(1.0);
+                            ui.image(egui::load::SizedTexture::new(tex.id(), sz * scale));
+                        } else {
+                            ui.colored_label(accent, "[Loading thumbnail...]");
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(label);
+                        });
+                    });
+                });
+            }
+        });
+
+    if need_more {
+        ctx.request_repaint_after(std::time::Duration::from_millis(20));
     }
 }
 

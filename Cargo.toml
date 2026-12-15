@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Portable high-performance Rust PDF editor, manipulator, and MCP server engineered for multi-gigabyte, multi-thousand-page PDFs."
@@ -38,6 +38,7 @@ memmap2 = "0.9"
 notify = "9.0"
 pdfium-render = "0.9"
 rfd = "0.18"
+rxing = { version = "0.9", default-features = false, features = ["decoders", "full_barcode_format_support", "multi_barcode_readers", "encoding_rs"] }
 rmcp = { version = "3.12", features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }

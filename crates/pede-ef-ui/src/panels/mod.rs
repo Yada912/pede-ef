@@ -1,9 +1,12 @@
 pub mod clipboard_history;
 pub mod console_settings;
+pub mod find_replace;
 pub mod fonts_links_sign_meta;
+pub mod guide_about;
 pub mod inspector_objects;
 pub mod layers;
 pub mod mcp_guide;
+pub mod measurements;
 pub mod pages;
 pub mod toolbar;
 
@@ -26,7 +29,9 @@ pub fn render_panel_contents(ui: &mut egui::Ui, state: &mut AppState, panel: Pan
         PanelId::Clipboard => clipboard_history::show_clipboard_panel(ui, state),
         PanelId::History => clipboard_history::show_history_panel(ui, state),
         PanelId::Console => console_settings::show_console_panel(ui, state),
+        PanelId::Find => find_replace::show_find_replace_panel(ui, state),
         PanelId::Settings => console_settings::show_settings_panel(ui, state),
         PanelId::Mcp => mcp_guide::show_mcp_guide_panel(ui, state),
+        PanelId::Measurements => measurements::show_measurements_panel(ui, state),
     }
 }

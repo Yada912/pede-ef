@@ -1,5 +1,5 @@
 use crate::canvas::{apply_layer_order_action, apply_object_transform};
-use crate::icons::{icon_button, IconKind};
+use crate::icons::{icon_button, small_icon_button, IconKind};
 use crate::state::AppState;
 use crate::theme::to_color32;
 use eframe::egui;
@@ -18,29 +18,37 @@ pub fn show_layers_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(has_sel, egui::Button::new("⤒ Front (])").small())
-            .on_hover_text("Bring selection to front (Figma: ])")
+            .add_enabled_ui(has_sel, |ui| {
+                small_icon_button(ui, IconKind::BringFront, "Front (])", false, accent, "Bring selection to front (])")
+            })
+            .inner
             .clicked()
         {
             apply_layer_order_action(state, LayerOrderOp::BringToFront, "Bring to Front (])");
         }
         if ui
-            .add_enabled(has_sel, egui::Button::new("↑ Fwd (Ctrl+])").small())
-            .on_hover_text("Bring selection forward (Figma: Ctrl+])")
+            .add_enabled_ui(has_sel, |ui| {
+                small_icon_button(ui, IconKind::ArrowUp, "Fwd (Ctrl+])", false, accent, "Bring selection forward (Ctrl+])")
+            })
+            .inner
             .clicked()
         {
             apply_layer_order_action(state, LayerOrderOp::BringForward, "Bring Forward (Ctrl+])");
         }
         if ui
-            .add_enabled(has_sel, egui::Button::new("↓ Back (Ctrl+[)").small())
-            .on_hover_text("Send selection backward (Figma: Ctrl+[)")
+            .add_enabled_ui(has_sel, |ui| {
+                small_icon_button(ui, IconKind::ArrowDown, "Back (Ctrl+[)", false, accent, "Send selection backward (Ctrl+[)")
+            })
+            .inner
             .clicked()
         {
             apply_layer_order_action(state, LayerOrderOp::SendBackward, "Send Backward (Ctrl+[)");
         }
         if ui
-            .add_enabled(has_sel, egui::Button::new("⤓ Bottom ([)").small())
-            .on_hover_text("Send selection to back (Figma: [)")
+            .add_enabled_ui(has_sel, |ui| {
+                small_icon_button(ui, IconKind::SendBack, "Bottom ([)", false, accent, "Send selection to back ([)")
+            })
+            .inner
             .clicked()
         {
             apply_layer_order_action(state, LayerOrderOp::SendToBack, "Send to Back ([)");
@@ -138,9 +146,21 @@ pub fn show_layers_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     .inner_margin(egui::Margin::symmetric(4, 2))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let handle_resp = ui.add(
+                            let (grip_rect, handle_resp) =
+                                ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click_and_drag());
+                            crate::icons::draw_icon(
+                                ui.painter(),
+                                grip_rect,
+                                IconKind::Grip,
+                                if is_sel {
+                                    accent
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                },
+                            );
+                            let tag_lbl = ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(format!("≡ {tag}"))
+                                    egui::RichText::new(tag)
                                         .monospace()
                                         .color(if is_sel {
                                             accent
@@ -150,7 +170,9 @@ pub fn show_layers_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                 )
                                 .sense(egui::Sense::click_and_drag()),
                             );
-                            if handle_resp.drag_started_by(egui::PointerButton::Primary) {
+                            if handle_resp.drag_started_by(egui::PointerButton::Primary)
+                                || tag_lbl.drag_started_by(egui::PointerButton::Primary)
+                            {
                                 state.dragging_layer_obj_idx = Some(idx);
                             }
 

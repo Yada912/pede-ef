@@ -5,7 +5,7 @@
 <h1 align="center">pede-ef — Portable Rust PDF Editor & MCP Server</h1>
 
 <p align="center">
-  High-performance, zero-install PDF editor, visual manipulator, OCR & watermark workstation, N-Up/duplex print suite, and 37-tool Model Context Protocol (MCP) server engineered in Rust for gigabyte-scale, multi-thousand-page PDFs.
+  High-performance, zero-install PDF editor, visual manipulator, 3-mode OCR & watermark workstation, calibrated ruler & measurement studio, N-Up/duplex print suite, and 49-tool Model Context Protocol (MCP) server engineered in Rust for gigabyte-scale, multi-thousand-page PDFs.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 ## Table of Contents
 
 1. [What Is pede-ef?](#what-is-pede-ef)
-2. [What's New in v0.2.0 (Changelog)](#whats-new-in-v020-changelog)
+2. [What's New in v0.3.0 (Changelog)](#whats-new-in-v030-changelog)
 3. [Download & Release Editions](#download--release-editions)
 4. [True Portability (Zero-Install, USB-Ready)](#true-portability-zero-install-usb-ready)
 5. [Key Capabilities](#key-capabilities)
@@ -42,17 +42,16 @@ Unlike browser-based or Electron PDF tools that load entire documents into RAM t
 
 ---
 
-## What's New in v0.2.0 (Changelog)
+## What's New in v0.3.0 (Changelog)
 
 > Full release history lives in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](https://github.com/Yada912/pede-ef/releases).
 
-- **Native OCR Scan & Smart Font/Column Arrangement**: Scan any page or selected image region into arranged, editable PDF text blocks with automatic multi-column splitting, ink/background sampling, and matched font styles (`pdf_ocr_page`).
-- **Dark-Grey Canvas Selection Fix & Auto-Return to Select**: Box and Lasso marquee drags now initiate cleanly from the dark-grey margin around the page, and action tools automatically return to **Select** when finished.
-- **Figma-Style `Layers` Tab & Shortcuts**: Inspect and drag-reorder object Z-order (`]` / `[` / `Ctrl+]` / `Ctrl+[`), edit X/Y positions inline, and use `Ctrl+A`, `Enter`, `Shift+1`, and `Shift+0`.
-- **Customizable Text & Image Watermarks**: Live-preview watermark modal supporting scale, rotation angle, `/ExtGState` opacity, single-anchor or staggered/tiled grids, and behind-content placement (`pdf_add_watermark`).
-- **Expanded Metadata, Signatures, Previous Versions & Constant Footer Size**: Inspect/edit OS timestamps (`Created`/`Modified`/`Accessed`), OS attributes (`Read-Only`/`Hidden`/`Archive`), filename, NTFS + PDF owner, catalog attributes (`PDF Version`, `/Lang`, `PageLayout`, `PageMode`, `Trapped`), `/FT /Sig` digital signatures & `/Perms /DocMDP`, historical incremental `%%EOF` PDF versions, and a persistent **Current -> Potential Size** indicator in the footer.
-- **Custom Paper Size UI & Page-to-Image Extraction**: Inline `mm`/`pt`/`cm`/`in` custom width/height + swap + resize mode controls, and right-click **Extract Page(s) as Image...** (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `ICO`, `TGA` at `150`/`300`/`600` DPI).
-- **In-App `MCP Guide` Panel (37 Tools)**: Live `--mcp` stdio self-test, 1-click JSON config copy, and searchable tool reference.
+- **Ribbon Command Search (`Ctrl+K`), Startup User Guide & About Dialog**: Search and launch any tool, panel, OCR mode, alignment, layout, or help dialog from the top menu bar; explore guided examples in the startup User Guide (toggleable on/off) and About modal.
+- **3-Mode OCR Overhaul & Box OCR Drag-Box Selection**: Pre-OCR upscaling/contrast/sharpen pipeline, improved vector/raster `.ttf` glyph synthesis with missing-glyph fallback, seamless 4-edge bilinear background cloning and baseline glyph composition for Cropped Scan Glyphs, plus drag-box marquee word selection inside Box OCR regions.
+- **4-Edge Calibrated Rulers, 1:1 Real Size Scale & Measurements Panel**: Multi-unit rulers (`mm`/`cm`/`in`/`pt`/`px`), point-to-point distance measurement (`M`), Win32 physical PPI detection + 50 mm visual ruler calibration bar, and Measurement inspection/object alignment.
+- **Multi-View Splits, Custom Grid Layouts, Find & Replace (`Ctrl+F`) & Font Viewer**: Resizable Side-by-Side / Top-Bottom / Quad splits, aspect-preserving page grids, drag-pages-to-view, multi-page Find & Replace across text/fonts/colors/vectors/images, and a browsable Font Viewer + grouped font picker.
+- **11 Vector Shapes, Pure-Rust SVG Importer, 3-Mode Image Extraction & QR/Barcode Scanning**: Add 11 vector shapes, import `.svg` paths natively, extract raw/transparent/white-background images recursively, scan QR and 1D/2D barcodes (`rxing`), and transform/reorder layers without clip-cropping or color bleed.
+- **49 MCP Tools & AI Dev Docs**: 12 new token-optimized MCP tools (`pdf_guide`, `pdf_batch`, `pdf_find`, `pdf_replace`, `pdf_inspect_visual`, `pdf_add_shape`, `pdf_add_svg`, `pdf_transform_objects`, `pdf_extract_image_mode`, `pdf_change_text_font`, `pdf_scan_codes`, `pdf_measure`) plus `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/pede-ef.mdc`, and `docs/`.
 
 ---
 
@@ -90,20 +89,24 @@ Grab the ready-to-run Windows x64 bundles from [**GitHub Releases**](https://git
 - **Live-Synced Combine / Merge**: Combine open edited tabs (pushing unsaved in-memory edits immediately), external `.pdf` files with custom page specs (`3,1,2-4`), and image files (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`) into one PDF in any order.
 - **Context-Aware Drag & Drop**: Visual drop overlays guide OS file drops and internal drags across the **Start Canvas**, **Pages** panel, **Clipboard** tab, and **Combine** modal.
 
-### Figma-Style Visual Canvas & Editing
+### Visual Canvas, Multi-View & Direct Editing
+- **Command Search & Guided Onboarding**: Press `Ctrl+K` or type in the ribbon search box next to `View / Panels` to execute any tool or panel action; open the categorized **User Guide & Examples** modal at startup or from **Help**.
+- **Multi-View Splits, Rulers & 1:1 Scale**: Split documents into Side-by-Side, Top-Bottom, or Quad resizable views with Vertical, Horizontal, or custom-column Grid page layouts; toggle 4-edge rulers (`mm`/`cm`/`in`/`pt`/`px`), click **1:1 Real Size** zoom calibrated to your monitor's physical PPI, and measure point-to-point distances (`M`) in the **Measurements** panel.
 - **Smart Selection**:
   - **Box Select** & **Freehand Lasso Select** start cleanly from anywhere on or around the page (full-page background vector fills are automatically skipped in normal selection so they never hijack drags).
   - **Select Similar**: Select matching images, exact text content, identical text formatting, or matching fill/stroke color.
   - **`Shift` Multi-Select** & instant **`Esc`** / empty-space click deselection.
-- **Figma Transform Controls**:
+- **Direct Transform & Layer Controls**:
   - 8 resize handles (corner proportional locking with `Shift` or lock toggle) + outer-corner rotation handles (`Shift` snaps in 15° steps).
-  - **Layers Panel**: Reverse Z-order stack with drag-to-reorder, `]` / `[` / `Ctrl+]` / `Ctrl+[` shortcuts, and inline editable `X`/`Y` positions.
-  - Alignment buttons + shortcuts (`Alt + W/A/S/D/H/V`), horizontal/vertical flips (`Shift + H/V`), keyboard nudging, and live Figma-style numeric scrubber fields that evaluate math expressions (e.g. `120 + 48`, `595 * 0.5`).
+  - **Layers Panel**: Reverse Z-order stack with drag-to-reorder, `]` / `[` / `Ctrl+]` / `Ctrl+[` shortcuts, inline editable `X`/`Y` positions, and preserved clip paths & object paint across moves and reorders.
+  - Alignment buttons + shortcuts (`Alt + W/A/S/D/H/V`), horizontal/vertical flips (`Shift + H/V`), keyboard nudging, and live numeric scrubber fields that evaluate math expressions (e.g. `120 + 48`, `595 * 0.5`).
   - Editing tools automatically return to **Select** when an action finishes.
-- **OCR Scan & Inline Text Editing**: Run native OS **OCR Scan** from Selected PDF Properties, Pages context menu, or selected Image regions to generate column-sorted editable text blocks in matched fonts — or double-click existing PDF text to edit directly in its embedded font.
+- **3-Mode OCR, Box OCR & Multi-Page Find & Replace (`Ctrl+F`)**:
+  - Run **Approximate Font**, **Vector/Raster Synthesized `.ttf`**, or **Cropped Scan Glyphs** OCR with pre-OCR image enhancement, or drag a **Box OCR** capture region and marquee-select detected words to copy cleanly.
+  - Search and replace text, font styles, colors, vectors, or images across filtered pages in the floating-by-default **Find & Replace** panel.
 - **Customizable Watermarks**: Overlay or place behind content any text or image watermark with live preview, adjustable scale, rotation, `/ExtGState` opacity, anchor offsets, or staggered tiled grids.
-- **Clipboard Tab & History Inspector**: Drag or copy PDF objects, external images, or text snippets into the persistent **Clipboard** panel and drop them onto any page; inspect and jump through snapshots in the **History** panel.
-- **Vector Styling & Shape Creation**: Insert rectangles, ellipses, lines, and arrows, or recolor existing vector fills and strokes individually or across multi-object selections.
+- **Clipboard Tab & History Inspector**: Drag or copy (`Ctrl+C`/`X`/`V`) PDF objects, external images, or text snippets into the persistent **Clipboard** panel and drop them onto any page; inspect and jump through snapshots in the **History** panel.
+- **11 Vector Shapes, Pure-Rust SVG Import & QR/Barcode Scanning**: Insert 11 parametric vector shapes with fill/stroke styling, import `.svg` paths natively, recolor existing vectors individually or across selections, extract raw/transparent/white-background embedded images, and right-click images to decode QR codes and 1D/2D barcodes (`rxing`).
 
 ### Deep PDF Manipulation & Extraction
 - **Page Organizer & Page-to-Image Export**: Drag-and-drop page reordering, multi-select with `Shift`/`Ctrl`, rotate `±90°`/`180°`, Portrait/Landscape toggle, `A4`/`Letter`/`Legal`/`A3`/`A5`/`Tabloid` or inline **Custom** paper dimensions (`mm`/`pt`/`cm`/`in`, `↔ Swap`, `From Page`, `ResizeMode`), duplicate, extract to PDF/tab/image (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `ICO`, `TGA` @ `150`/`300`/`600` DPI), insert blank/image pages, and right-click context menus.
@@ -132,18 +135,19 @@ Grab the ready-to-run Windows x64 bundles from [**GitHub Releases**](https://git
 ```mermaid
 flowchart LR
     CLI["pede-ef-app<br/>GUI or --mcp CLI"] --> UI["pede-ef-ui<br/>eframe / egui + egui_dock + Win32 GDI Print"]
-    CLI --> MCP["pede-ef-mcp<br/>rmcp stdio Server (37 Tools)"]
+    CLI --> MCP["pede-ef-mcp<br/>rmcp stdio Server (49 Tools)"]
     UI --> CORE["pede-ef-core<br/>memmap2 + lopdf + WAL + Incremental Export"]
     MCP --> CORE
-    UI --> RENDER["pede-ef-render<br/>PDFium / Wireframe + LRU Cache + Async Worker"]
+    MCP --> RENDER
+    UI --> RENDER["pede-ef-render<br/>PDFium / Wireframe + 3-Mode OCR + LRU Cache"]
     UI --> API["pede-ef-plugin-api<br/>ThemeSpec JSON + ModManifest"]
 ```
 
 | Crate | Responsibility |
 | --- | --- |
-| `crates/pede-ef-core` | Zero-copy `memmap2` file opening, lazy structural & page tree parsing, atomic writes, `.pedeef` WAL workspaces, Undo/Redo snapshots, page/merge/image/vector/font/text/link/signature/metadata operations, incremental & clean export |
-| `crates/pede-ef-render` | Hybrid renderer dynamically binding `pdfium.dll` (page/tile/thumbnail rendering, visual object inspection, original-font inline editing, Figma transforms & vector styling) with pure-Rust wireframe fallback and bounded-RAM worker cache |
-| `crates/pede-ef-mcp` | Official `rmcp` MCP stdio server exposing 37 structured tools with persistent session pooling (`pdf_open` -> edits -> `pdf_export` -> `pdf_close`) |
+| `crates/pede-ef-core` | Zero-copy `memmap2` file opening, lazy structural & page tree parsing, atomic writes, `.pedeef` WAL workspaces, Undo/Redo snapshots, SVG import, QR/barcode decoding (`rxing`), page/merge/image/vector/font/text/link/signature/metadata operations, incremental & clean export |
+| `crates/pede-ef-render` | Hybrid renderer dynamically binding `pdfium.dll` (clip-preserving transforms, paint-preserving Z-order reorders, original-font editing, 11 shapes), 3-mode OCR + `glyph_font` + `glyph_atlas`, pure-Rust wireframe fallback, and bounded-RAM worker cache |
+| `crates/pede-ef-mcp` | Official `rmcp` MCP stdio server exposing 49 token-optimized tools with persistent session pooling (`pdf_open` -> batch/edits -> `pdf_export` -> `pdf_close`) |
 | `crates/pede-ef-plugin-api` | Theme schema (`ThemeSpec`), hex color parsing, `ModManifest` discovery (`mods/<id>/mod.json`), `CommandRegistry`, and panel/extension traits |
 | `crates/pede-ef-ui` | Hardware-accelerated IDE workspace, 4-side docking + OS pop-out windows, hot-reload JSON theming, smooth cached viewport + debounced zoom, Box/Lasso/Handle canvas, N-Up/duplex Windows print engine |
 | `crates/pede-ef-app` | Single binary entrypoint (`pede-ef.exe`) supporting GUI file/theme flags and headless `--mcp` mode |
@@ -177,6 +181,7 @@ flowchart LR
 | `Ctrl + Shift + S` | Save as New Duplicate Copy & Switch Active File |
 | `Ctrl + P` | Open **Print Setup** (N-Up, 2-Sided & Fixed-Margin Cut Preview) |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |
+| `Ctrl + K` / `Ctrl + F` | Focus Ribbon Command Search / Open **Find & Replace** |
 | `Ctrl + C` / `Ctrl + V` / `Ctrl + D` | Copy selection to Clipboard tab / Paste / Duplicate selection |
 | `Ctrl + Alt + C` / `Ctrl + Alt + V` | Copy / Paste text formatting |
 | `Ctrl + Mouse Wheel` | Smooth pointer-anchored zoom |
@@ -189,7 +194,7 @@ flowchart LR
 | `Shift + 1` / `Shift + 0` | Zoom to Fit page / Reset Zoom to 100% |
 | `Del` | Delete selected object(s) |
 | `Esc` | Cancel active drag/marquee/edit and deselect |
-| `V / H / T / B / R / I / K / S` | Tool switcher (Select, Pan, Edit Text, Text Box, Shape, Image, Link, Sign) |
+| `V / H / M / T / B / R / I / K / S` | Tool switcher (Select, Pan, Measure, Edit Text, Text Box, Shape, Image, Link, Sign) |
 
 ---
 
@@ -210,16 +215,17 @@ Point any MCP-compatible client (Claude Desktop, Cursor, Windsurf, Antigravity, 
 
 Diagnostics are printed exclusively to `stderr` so `stdout` remains clean for JSON-RPC frames.
 
-### All 37 MCP Tools
+### All 49 MCP Tools
 
-- **Session & Core**: `pdf_open`, `pdf_close`, `pdf_inspect`, `pdf_export`, `pdf_project_save`, `pdf_project_load`
+- **Session, Guide & Batch**: `pdf_open`, `pdf_close`, `pdf_inspect`, `pdf_export`, `pdf_batch`, `pdf_project_save`, `pdf_project_load`, `pdf_guide`
 - **Pages, Merge & Image Export**: `pdf_merge`, `pdf_reorder_pages`, `pdf_delete_pages`, `pdf_extract_pages`, `pdf_rotate_pages`, `pdf_set_orientation`, `pdf_resize_pages`, `pdf_export_page_image`
-- **Design, Watermarks & Layers**: `pdf_add_watermark`, `pdf_reorder_layers`
-- **Images & Vectors**: `pdf_list_images`, `pdf_extract_image`, `pdf_add_image`, `pdf_remove_image`, `pdf_images_to_pages`, `pdf_list_vectors`, `pdf_extract_vector_svg`
-- **OCR, Fonts & Text**: `pdf_ocr_page`, `pdf_inspect_fonts`, `pdf_generate_font_set`, `pdf_extract_font`, `pdf_list_text`, `pdf_edit_text`, `pdf_add_text_box`
+- **Search & Replace**: `pdf_inspect_visual`, `pdf_find`, `pdf_replace`
+- **Design, Shapes, SVG & Layers**: `pdf_add_shape`, `pdf_add_svg`, `pdf_add_watermark`, `pdf_transform_objects`, `pdf_reorder_layers`
+- **Images & Vectors**: `pdf_list_images`, `pdf_extract_image`, `pdf_extract_image_mode`, `pdf_add_image`, `pdf_remove_image`, `pdf_images_to_pages`, `pdf_list_vectors`, `pdf_extract_vector_svg`
+- **OCR, Codes, Measure, Fonts & Text**: `pdf_ocr_page`, `pdf_scan_codes`, `pdf_measure`, `pdf_inspect_fonts`, `pdf_generate_font_set`, `pdf_extract_font`, `pdf_change_text_font`, `pdf_list_text`, `pdf_edit_text`, `pdf_add_text_box`
 - **Links, Signatures & Metadata**: `pdf_list_links`, `pdf_add_link`, `pdf_edit_link`, `pdf_remove_link`, `pdf_add_signature`, `pdf_get_metadata`, `pdf_set_metadata`
 
-> **In-app MCP Guide**: Open the **MCP Guide** tab inside `pede-ef` (or `Tools & MCP -> MCP Server Setup & Guide...`) to copy ready-made client JSON and run a live `--mcp` self-test.
+> **In-app MCP Guide & AI Playbook**: Open the **MCP Guide** tab inside `pede-ef` (or **Help -> MCP Server Setup...**) to copy client JSON and run a live `--mcp` self-test, and see [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md) for token-saving rules.
 
 > **Tip for large files**: Call `pdf_open` once to memory-map the PDF into a named session, perform multi-step page/object edits against that session ID, then finalize with `pdf_export` and `pdf_close`.
 
@@ -240,9 +246,9 @@ cargo build --release -p pede-ef-app
 
 ### 3. Generate Portable Release Archives
 ```powershell
-.\scripts\package-release.ps1 -Version "0.2.0"
+.\scripts\package-release.ps1 -Version "0.3.0"
 ```
-This outputs `pede-ef-v0.2.0-windows-x64-portable-full.zip`, `pede-ef-v0.2.0-windows-x64-standalone-lite.zip`, `pede-ef-v0.2.0-windows-x64-mcp-agent-pack.zip`, and `SHA256SUMS.txt` into `dist/`.
+This outputs `pede-ef-v0.3.0-windows-x64-portable-full.zip`, `pede-ef-v0.3.0-windows-x64-standalone-lite.zip`, `pede-ef-v0.3.0-windows-x64-mcp-agent-pack.zip`, and `SHA256SUMS.txt` into `dist/`.
 
 ---
 
@@ -257,5 +263,7 @@ This outputs `pede-ef-v0.2.0-windows-x64-portable-full.zip`, `pede-ef-v0.2.0-win
 ## Contributing & License
 
 Contributions, bug reports, themes, and mods are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before opening a pull request.
+
+- **AI-Assisted Development**: High-signal repository maps, invariants, and fast per-crate verification workflows live in [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [.github/copilot-instructions.md](.github/copilot-instructions.md), [.cursor/rules/pede-ef.mdc](.cursor/rules/pede-ef.mdc), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md).
 
 Licensed under the [MIT License](LICENSE).

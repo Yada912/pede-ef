@@ -28,6 +28,10 @@ pub struct PdfFontInfo {
     pub is_serif: bool,
     pub is_monospace: bool,
     pub sample_text: String,
+    #[serde(default)]
+    pub used_pages: Vec<usize>,
+    #[serde(default)]
+    pub available_chars: Vec<char>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,14 +54,14 @@ pub struct FontSetReport {
 
 pub fn inspect_fonts(doc: &Document, page_filter: Option<usize>) -> Result<Vec<PdfFontInfo>> {
     let all_pages = page_ids(doc);
-    let target_pages: Vec<ObjectId> = match page_filter {
-        Some(idx) => vec![crate::ops::page_id_at(doc, idx)?],
-        None => all_pages,
+    let target_pages: Vec<(usize, ObjectId)> = match page_filter {
+        Some(idx) => vec![(idx, crate::ops::page_id_at(doc, idx)?)],
+        None => all_pages.into_iter().enumerate().collect(),
     };
 
     let mut by_key: BTreeMap<String, PdfFontInfo> = BTreeMap::new();
 
-    for pid in target_pages {
+    for (page_idx, pid) in target_pages {
         let page_samples = collect_page_font_samples(doc, pid);
         for res in crate::ops::collect_page_resource_dicts(doc, pid) {
             let font_dict = match res.get(b"Font") {
@@ -116,6 +120,10 @@ pub fn inspect_fonts(doc: &Document, page_filter: Option<usize>) -> Result<Vec<P
                 let is_monospace = (flags & (1 << 0)) != 0 || lower.contains("mono") || lower.contains("courier") || lower.contains("consolas");
 
                 let sample = page_samples.get(&res_name).cloned().unwrap_or_default();
+                let mut chars_vec: Vec<char> = charset.iter().copied().collect();
+                if chars_vec.is_empty() {
+                    chars_vec.extend(' '..='~');
+                }
                 let entry = by_key.entry(base_font.clone()).or_insert_with(|| PdfFontInfo {
                     resource_name: res_name,
                     base_font,
@@ -134,7 +142,17 @@ pub fn inspect_fonts(doc: &Document, page_filter: Option<usize>) -> Result<Vec<P
                     is_serif,
                     is_monospace,
                     sample_text: String::new(),
+                    used_pages: Vec::new(),
+                    available_chars: chars_vec.clone(),
                 });
+                if !entry.used_pages.contains(&page_idx) {
+                    entry.used_pages.push(page_idx);
+                }
+                for ch in chars_vec {
+                    if entry.available_chars.len() < 512 && !entry.available_chars.contains(&ch) {
+                        entry.available_chars.push(ch);
+                    }
+                }
                 if entry.sample_text.len() < 160 && !sample.is_empty() {
                     if !entry.sample_text.is_empty() {
                         entry.sample_text.push(' ');

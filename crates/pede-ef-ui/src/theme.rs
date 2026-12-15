@@ -29,11 +29,22 @@ pub fn to_color32(hex: &str) -> egui::Color32 {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SystemFontStyle {
+    pub face_id: fontdb::ID,
+    pub family: String,
+    pub style_label: String,
+    pub weight: u16,
+    pub italic: bool,
+    pub monospace: bool,
+}
+
 pub struct ThemeManager {
     pub active: ThemeSpec,
     pub active_path: Option<PathBuf>,
     pub available_themes: BTreeMap<String, PathBuf>,
     pub system_font_families: Vec<String>,
+    pub system_font_styles: BTreeMap<String, Vec<SystemFontStyle>>,
     font_db: fontdb::Database,
     _watcher: Option<RecommendedWatcher>,
     watch_rx: Option<Receiver<PathBuf>>,
@@ -51,6 +62,52 @@ impl ThemeManager {
             .collect();
         families.sort();
         families.dedup();
+        let mut system_font_styles: BTreeMap<String, Vec<SystemFontStyle>> = BTreeMap::new();
+        for face in font_db.faces() {
+            let Some((fam, _)) = face.families.first() else {
+                continue;
+            };
+            let italic = matches!(
+                face.style,
+                fontdb::Style::Italic | fontdb::Style::Oblique
+            );
+            let weight = face.weight.0;
+            let weight_name = match weight {
+                0..=249 => "Thin",
+                250..=349 => "Light",
+                350..=449 => "Regular",
+                450..=549 => "Medium",
+                550..=649 => "SemiBold",
+                650..=749 => "Bold",
+                750..=849 => "ExtraBold",
+                _ => "Black",
+            };
+            let style_label = if italic && matches!(face.style, fontdb::Style::Oblique) {
+                format!("{weight_name} Oblique")
+            } else if italic {
+                if weight_name == "Regular" {
+                    "Italic".to_string()
+                } else {
+                    format!("{weight_name} Italic")
+                }
+            } else {
+                weight_name.to_string()
+            };
+            let entry = system_font_styles.entry(fam.clone()).or_default();
+            if !entry.iter().any(|s| s.style_label == style_label) {
+                entry.push(SystemFontStyle {
+                    face_id: face.id,
+                    family: fam.clone(),
+                    style_label,
+                    weight,
+                    italic,
+                    monospace: face.monospaced,
+                });
+            }
+        }
+        for styles in system_font_styles.values_mut() {
+            styles.sort_by_key(|s| (s.weight, s.italic));
+        }
 
         let themes_dir = {
             let p = portable_root().join("themes");
@@ -113,6 +170,7 @@ impl ThemeManager {
             active_path,
             available_themes,
             system_font_families: families,
+            system_font_styles,
             font_db,
             _watcher: watcher,
             watch_rx: Some(rx),
@@ -281,7 +339,7 @@ impl ThemeManager {
             .custom_font_path
             .as_deref()
             .and_then(|p| std::fs::read(p).ok())
-            .or_else(|| self.load_family_bytes(&self.active.typography.ui_font_family));
+            .or_else(|| self.load_family_bytes(&self.active.typography.ui_font_family, false, false));
 
         if let Some(bytes) = ui_bytes {
             defs.font_data.insert(
@@ -293,7 +351,7 @@ impl ThemeManager {
             }
         }
 
-        if let Some(mono_bytes) = self.load_family_bytes(&self.active.typography.mono_font_family) {
+        if let Some(mono_bytes) = self.load_family_bytes(&self.active.typography.mono_font_family, false, false) {
             defs.font_data.insert(
                 "custom_mono".into(),
                 egui::FontData::from_owned(mono_bytes).into(),
@@ -305,12 +363,20 @@ impl ThemeManager {
         ctx.set_fonts(defs);
     }
 
-    fn load_family_bytes(&self, family: &str) -> Option<Vec<u8>> {
+    pub fn load_family_bytes(&self, family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
         let query = fontdb::Query {
             families: &[fontdb::Family::Name(family)],
+            weight: if bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL },
+            style: if italic { fontdb::Style::Italic } else { fontdb::Style::Normal },
             ..Default::default()
         };
-        let face_id = self.font_db.query(&query)?;
+        let face_id = self.font_db.query(&query).or_else(|| {
+            let fallback = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                ..Default::default()
+            };
+            self.font_db.query(&fallback)
+        })?;
         let mut bytes_out = None;
         self.font_db.with_face_data(face_id, |data, _idx| {
             bytes_out = Some(data.to_vec());
@@ -334,4 +400,128 @@ fn scan_theme_dir(dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
             out.entry(label).or_insert(p);
         }
     }
+}
+
+impl ThemeManager {
+    pub fn load_face_bytes(&self, face_id: fontdb::ID) -> Option<Vec<u8>> {
+        let mut out = None;
+        self.font_db.with_face_data(face_id, |data, _| {
+            out = Some(data.to_vec());
+        });
+        out
+    }
+
+    pub fn face_codepoints(&self, face_id: fontdb::ID) -> Vec<char> {
+        let mut out = Vec::new();
+        self.font_db.with_face_data(face_id, |data, face_index| {
+            out = extract_sfnt_codepoints(data, face_index);
+        });
+        out
+    }
+}
+
+/// Extract supported Unicode codepoints from a TTF/OTF/TTC font binary by reading its SFNT `cmap`.
+pub fn extract_sfnt_codepoints(data: &[u8], face_index: u32) -> Vec<char> {
+    fn be16(b: &[u8], off: usize) -> Option<u16> {
+        b.get(off..off + 2).map(|s| u16::from_be_bytes([s[0], s[1]]))
+    }
+    fn be32(b: &[u8], off: usize) -> Option<u32> {
+        b.get(off..off + 4)
+            .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    let sfnt_offset = if data.get(0..4) == Some(b"ttcf") {
+        let count = be32(data, 8).unwrap_or(0);
+        if face_index >= count {
+            return Vec::new();
+        }
+        be32(data, 12 + (face_index as usize) * 4).unwrap_or(0) as usize
+    } else {
+        0
+    };
+
+    let Some(num_tables) = be16(data, sfnt_offset + 4) else {
+        return Vec::new();
+    };
+    let mut cmap_off = None;
+    for i in 0..num_tables as usize {
+        let rec = sfnt_offset + 12 + i * 16;
+        if data.get(rec..rec + 4) == Some(b"cmap") {
+            cmap_off = be32(data, rec + 8).map(|v| v as usize);
+            break;
+        }
+    }
+    let Some(cmap) = cmap_off else {
+        return Vec::new();
+    };
+    let Some(sub_count) = be16(data, cmap + 2) else {
+        return Vec::new();
+    };
+
+    let mut format12_off = None;
+    let mut format4_off = None;
+    for i in 0..sub_count as usize {
+        let rec = cmap + 4 + i * 8;
+        let Some(pid) = be16(data, rec) else { continue };
+        let Some(eid) = be16(data, rec + 2) else { continue };
+        let Some(rel) = be32(data, rec + 4) else { continue };
+        let sub = cmap + rel as usize;
+        let fmt = be16(data, sub).unwrap_or(0);
+        if (pid == 3 && eid == 10) || (pid == 0 && fmt == 12) {
+            if fmt == 12 {
+                format12_off = Some(sub);
+            }
+        } else if ((pid == 3 && eid == 1) || pid == 0) && fmt == 4 && format4_off.is_none() {
+            format4_off = Some(sub);
+        }
+    }
+
+    let mut chars = Vec::new();
+    let max_glyphs = 2048usize;
+
+    if let Some(sub) = format12_off {
+        let num_groups = be32(data, sub + 12).unwrap_or(0) as usize;
+        for g in 0..num_groups {
+            let entry = sub + 16 + g * 12;
+            let Some(start) = be32(data, entry) else { break };
+            let Some(end) = be32(data, entry + 4) else { break };
+            for cp in start..=end {
+                if let Some(ch) = char::from_u32(cp)
+                    && !ch.is_control()
+                {
+                    chars.push(ch);
+                    if chars.len() >= max_glyphs {
+                        return chars;
+                    }
+                }
+            }
+        }
+        return chars;
+    }
+
+    if let Some(sub) = format4_off {
+        let seg_count_x2 = be16(data, sub + 6).unwrap_or(0) as usize;
+        let seg_count = seg_count_x2 / 2;
+        let end_base = sub + 14;
+        let start_base = end_base + seg_count_x2 + 2;
+        for s in 0..seg_count {
+            let Some(end_c) = be16(data, end_base + s * 2) else { break };
+            let Some(start_c) = be16(data, start_base + s * 2) else { break };
+            if start_c == 0xFFFF && end_c == 0xFFFF {
+                break;
+            }
+            for cp in start_c..=end_c {
+                if let Some(ch) = char::from_u32(cp as u32)
+                    && !ch.is_control()
+                {
+                    chars.push(ch);
+                    if chars.len() >= max_glyphs {
+                        return chars;
+                    }
+                }
+            }
+        }
+    }
+
+    chars
 }

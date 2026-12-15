@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.3.0",
     [string]$ExePath = "target\release\pede-ef.exe",
     [string]$PdfiumPath = "vendor\pdfium\pdfium.dll",
     [string]$OutDir = "dist"
@@ -111,6 +111,7 @@ $McpExample = @"
 }
 "@
 Set-Content -Path (Join-Path $McpDir "mcp-config.example.json") -Value $McpExample -Encoding UTF8
+Copy-Item (Join-Path $Root "docs\MCP_AGENT_GUIDE.md") (Join-Path $McpDir "MCP_AGENT_GUIDE.md")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $McpDir "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $McpDir "LICENSE")
 

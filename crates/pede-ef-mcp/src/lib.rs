@@ -1,4 +1,5 @@
 use base64::Engine as _;
+use pede_ef_core::ops::codes::{scan_codes_in_bytes, scan_codes_in_rgba};
 use pede_ef_core::ops::export::{export_document, save_document_to_bytes, ExportMode};
 use pede_ef_core::ops::fonts::{extract_font_binary, generate_font_set_package, inspect_fonts};
 use pede_ef_core::ops::images::{
@@ -13,11 +14,15 @@ use pede_ef_core::ops::pages::{
     Orientation, PaperSize, ResizeMode,
 };
 use pede_ef_core::ops::sign::{add_signature, SignatureAppearance, SignatureOptions};
+use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
 use pede_ef_core::ops::text::{add_text_box, edit_text_run, list_page_text_runs, TextAlign, TextBoxSpec};
 use pede_ef_core::ops::vectors::{export_page_vector_by_index_to_svg, list_page_vectors};
 use pede_ef_core::ops::watermark::{apply_watermark, WatermarkAnchor, WatermarkSource, WatermarkSpec, WatermarkTiling};
 use pede_ef_core::{atomic_write, PdfDocumentHandle, SafeProject};
-use pede_ef_render::{HybridRenderer, LayerOrderOp, OcrOptions, PageImageFormat};
+use pede_ef_render::{
+    AlignEdge, HybridRenderer, ImageExtractMode, LayerOrderOp, ObjectStyleUpdate, ObjectTransform,
+    OcrOptions, PageImageFormat, ShapeKind, ShapeSpec, VisualObjectKind,
+};
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
@@ -83,10 +88,40 @@ impl PedeEfMcpServer {
         }
         Ok(res)
     }
+
+    async fn export_bytes_for_target(&self, target: &str) -> Result<Vec<u8>, String> {
+        self.with_doc_mut(target, |h| {
+            let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+            save_document_to_bytes(doc).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    async fn commit_bytes_to_session(
+        &self,
+        target: &str,
+        output_path: Option<&str>,
+        new_bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        if let Some(out) = output_path {
+            atomic_write(Path::new(out), &new_bytes).map_err(|e| e.to_string())?;
+        }
+        let mut sessions = self.sessions.write().await;
+        if sessions.contains_key(target) {
+            let orig = sessions.get(target).and_then(|h| h.path().map(|p| p.to_path_buf()));
+            if let Ok(mut updated) = PdfDocumentHandle::from_bytes(new_bytes, orig) {
+                let _ = updated.ensure_loaded_doc();
+                updated.refresh_pages();
+                sessions.insert(target.to_string(), updated);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn ok_json<T: Serialize>(v: &T) -> Result<String, String> {
-    serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+    // Compact single-line JSON saves ~25-35% tokens in LLM tool responses vs pretty-printing.
+    serde_json::to_string(v).map_err(|e| e.to_string())
 }
 
 fn parse_paper(name: &str, custom_w: Option<f64>, custom_h: Option<f64>) -> Result<PaperSize, String> {
@@ -379,6 +414,12 @@ pub struct OcrPageReq {
     /// Apply recognized editable text blocks back into the PDF / output_path (default true).
     pub apply_to_pdf: Option<bool>,
     pub crop_rect_pt: Option<[f64; 4]>,
+    /// Mimic scanned width/opacity so replaced text closely matches scan proportions (default false).
+    pub mimic_scan_appearance: Option<bool>,
+    /// Generate a vector .ttf glyph font from scanned character bitmaps (default false).
+    pub generate_vector_font: Option<bool>,
+    /// Optional file path to save the synthesized OCR `.ttf` font.
+    pub font_ttf_output_path: Option<String>,
     pub output_path: Option<String>,
 }
 
@@ -432,6 +473,224 @@ pub struct ExportPageImageReq {
     /// "png", "jpg", "webp", "bmp", "tiff", "ico", "tga" (inferred from output_path extension if omitted).
     pub format: Option<String>,
     pub dpi: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GuideReq {
+    /// Optional category filter ("session", "pages", "objects", "search", "ocr", "fonts", "codes", "batch").
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectVisualReq {
+    pub target: String,
+    pub page_index: usize,
+    /// Optional filter: "text", "image", "path", or "form".
+    pub kind: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindReq {
+    pub target: String,
+    /// "text", "image", "vector", or "all" (default: "all").
+    pub target_kind: Option<String>,
+    /// "content", "font", "size", "color", or "object_name" (default: "content").
+    pub match_mode: Option<String>,
+    pub query: Option<String>,
+    pub case_sensitive: Option<bool>,
+    pub font_filter: Option<String>,
+    pub size_min: Option<f32>,
+    pub size_max: Option<f32>,
+    pub color_rgb: Option<[u8; 3]>,
+    pub image_signature: Option<u64>,
+    /// Optional 0-based page indices; omit to search all pages.
+    pub pages: Option<Vec<usize>>,
+    /// Max matches returned to keep responses token-compact (default: 100).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReplaceReq {
+    pub target: String,
+    /// "text", "image", "vector", or "all".
+    pub target_kind: String,
+    /// "content", "font", "size", "color", or "object_name".
+    pub match_mode: Option<String>,
+    pub query: Option<String>,
+    pub case_sensitive: Option<bool>,
+    pub font_filter: Option<String>,
+    pub size_min: Option<f32>,
+    pub size_max: Option<f32>,
+    pub color_filter: Option<[u8; 3]>,
+    pub image_signature: Option<u64>,
+    pub pages: Option<Vec<usize>>,
+    pub new_text: Option<String>,
+    pub new_font_name: Option<String>,
+    pub new_color_rgb: Option<[u8; 3]>,
+    pub replacement_image_path: Option<String>,
+    pub delete_matches: Option<bool>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddShapeReq {
+    pub target: String,
+    pub page_index: usize,
+    /// "rect", "rounded_rect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star", "line", "arrow", "double_arrow".
+    pub shape_kind: String,
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub fill_rgba: Option<[u8; 4]>,
+    pub stroke_rgba: Option<[u8; 4]>,
+    pub stroke_width_pt: Option<f32>,
+    pub corner_radius_pt: Option<f32>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddSvgReq {
+    pub target: String,
+    pub page_index: usize,
+    /// Path to a `.svg` file on disk (provide either `svg_path` or `svg_markup`).
+    pub svg_path: Option<String>,
+    /// Inline SVG XML string.
+    pub svg_markup: Option<String>,
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: Option<f64>,
+    pub height_pt: Option<f64>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChangeTextFontReq {
+    pub target: String,
+    pub page_index: usize,
+    pub object_indices: Vec<usize>,
+    pub font_name: String,
+    /// Optional `.ttf`/`.otf` path to embed custom TrueType glyphs.
+    pub ttf_path: Option<String>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TransformObjectsReq {
+    pub target: String,
+    pub page_index: usize,
+    pub object_indices: Vec<usize>,
+    /// "translate", "scale", "rotate", "flip_h", "flip_v", "align", "set_bounds", or "delete".
+    pub operation: String,
+    pub dx_pt: Option<f64>,
+    pub dy_pt: Option<f64>,
+    pub sx: Option<f64>,
+    pub sy: Option<f64>,
+    pub angle_deg: Option<f32>,
+    /// Align edge when operation == "align": "left", "right", "top", "bottom", "center_h", "center_v".
+    pub align_edge: Option<String>,
+    /// [x_pt, y_pt, width_pt, height_pt] when operation == "set_bounds".
+    pub bounds_pt: Option<[f64; 4]>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExtractVisualImageReq {
+    pub target: String,
+    pub page_index: usize,
+    pub object_index: usize,
+    /// "raw", "transparent_png", or "white_bg_png" (default: "raw").
+    pub mode: Option<String>,
+    /// Prefer writing directly to a file to save tokens instead of returning base64.
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanCodesReq {
+    pub target: String,
+    pub page_index: usize,
+    /// Optional visual image object index to scan directly; omit to scan `crop_rect_pt` or full page.
+    pub object_index: Option<usize>,
+    /// Optional [x_pt, y_pt, width_pt, height_pt] region to scan at high DPI.
+    pub crop_rect_pt: Option<[f64; 4]>,
+    pub dpi: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MeasureReq {
+    pub target: Option<String>,
+    pub page_index: Option<usize>,
+    /// Start point [x_pt, y_pt] in PDF points.
+    pub p1_pt: Option<[f64; 2]>,
+    /// End point [x_pt, y_pt] in PDF points.
+    pub p2_pt: Option<[f64; 2]>,
+    /// Optional pair of visual object indices whose center-to-center distance will be measured.
+    pub object_index_a: Option<usize>,
+    pub object_index_b: Option<usize>,
+    /// "mm" (default), "cm", "in", "pt", or "px".
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BatchOp {
+    RotatePages {
+        pages: Vec<usize>,
+        delta_degrees: i32,
+    },
+    SetOrientation {
+        pages: Vec<usize>,
+        orientation: String,
+    },
+    ResizePages {
+        pages: Vec<usize>,
+        paper_size: String,
+        width_pt: Option<f64>,
+        height_pt: Option<f64>,
+        mode: Option<String>,
+    },
+    DeletePages {
+        pages: Vec<usize>,
+    },
+    SetMetadata {
+        title: Option<String>,
+        author: Option<String>,
+        subject: Option<String>,
+        keywords: Option<String>,
+    },
+    AddTextBox {
+        page_index: usize,
+        x_pt: f64,
+        y_pt: f64,
+        width_pt: f64,
+        height_pt: f64,
+        text: String,
+        font_name: Option<String>,
+        font_size: Option<f64>,
+        color_rgb: Option<[u8; 3]>,
+    },
+    AddWatermarkText {
+        pages: Option<Vec<usize>>,
+        text: String,
+        font_size_pt: Option<f64>,
+        angle_deg: Option<f64>,
+        opacity: Option<f64>,
+    },
+    AddLink {
+        page_index: usize,
+        rect: [f64; 4],
+        uri: Option<String>,
+        goto_page: Option<usize>,
+    },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BatchReq {
+    pub target: String,
+    pub ops: Vec<BatchOp>,
+    pub output_path: Option<String>,
 }
 
 #[tool_router]
@@ -937,14 +1196,9 @@ impl PedeEfMcpServer {
         ok_json(&serde_json::json!({ "session_id": sid, "summary": summary, "manifest": proj.manifest }))
     }
 
-    #[tool(description = "Run OCR on a PDF page, arrange recognized words into clean text blocks using matched fonts, and optionally embed them as editable text objects")]
+    #[tool(description = "Run OCR on a PDF page, arrange recognized words into clean text blocks, optionally mimic scan appearance or synthesize a .ttf glyph font")]
     pub async fn pdf_ocr_page(&self, Parameters(req): Parameters<OcrPageReq>) -> Result<String, String> {
-        let bytes = self
-            .with_doc_mut(&req.target, |h| {
-                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
-                save_document_to_bytes(doc).map_err(|e| e.to_string())
-            })
-            .await?;
+        let bytes = self.export_bytes_for_target(&req.target).await?;
 
         let existing_fonts = PdfDocumentHandle::from_bytes(bytes.clone(), None)
             .ok()
@@ -961,26 +1215,34 @@ impl PedeEfMcpServer {
             dpi: req.dpi.unwrap_or(240),
             replace_background: req.replace_background.unwrap_or(true),
             crop_rect_pt: req.crop_rect_pt,
+            mimic_scan_appearance: req.mimic_scan_appearance.unwrap_or(false),
+            generate_vector_font: req.generate_vector_font.unwrap_or(false),
+            ..Default::default()
         };
         let (new_bytes, report) = renderer
             .ocr_scan_and_apply(&bytes, req.page_index, &opts, &existing_fonts)
             .map_err(|e| e.to_string())?;
 
-        if req.apply_to_pdf.unwrap_or(true) && !report.blocks.is_empty() {
-            if let Some(out) = &req.output_path {
-                atomic_write(Path::new(out), &new_bytes).map_err(|e| e.to_string())?;
-            }
-            let mut sessions = self.sessions.write().await;
-            if sessions.contains_key(&req.target) {
-                let orig = sessions.get(&req.target).and_then(|h| h.path().map(|p| p.to_path_buf()));
-                if let Ok(mut updated) = PdfDocumentHandle::from_bytes(new_bytes, orig) {
-                    let _ = updated.ensure_loaded_doc();
-                    updated.refresh_pages();
-                    sessions.insert(req.target.clone(), updated);
-                }
-            }
+        if let (Some(ttf_out), Some(ttf_bytes)) =
+            (&req.font_ttf_output_path, &report.generated_font_ttf)
+        {
+            atomic_write(Path::new(ttf_out), ttf_bytes).map_err(|e| e.to_string())?;
         }
-        ok_json(&report)
+        if req.apply_to_pdf.unwrap_or(true) && !report.blocks.is_empty() {
+            self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), new_bytes)
+                .await?;
+        }
+        // Omit large raw font byte array from JSON reply to keep token usage minimal
+        ok_json(&serde_json::json!({
+            "page_index": report.page_index,
+            "block_count": report.blocks.len(),
+            "language_used": report.language_used,
+            "full_text": report.full_text,
+            "suggested_fonts": report.suggested_fonts,
+            "generated_font_chars": report.generated_font_chars,
+            "font_ttf_saved_to": req.font_ttf_output_path,
+            "blocks": report.blocks,
+        }))
     }
 
     #[tool(description = "Apply a customizable text or image watermark (scale, angle, opacity, single anchor or staggered/grid tiling, foreground or behind content)")]
@@ -1045,12 +1307,7 @@ impl PedeEfMcpServer {
 
     #[tool(description = "Reorder visual object Z-order layers on a PDF page (bring_to_front, send_to_back, bring_forward, send_backward, move_to_index)")]
     pub async fn pdf_reorder_layers(&self, Parameters(req): Parameters<ReorderLayersReq>) -> Result<String, String> {
-        let bytes = self
-            .with_doc_mut(&req.target, |h| {
-                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
-                save_document_to_bytes(doc).map_err(|e| e.to_string())
-            })
-            .await?;
+        let bytes = self.export_bytes_for_target(&req.target).await?;
         let op = match req.operation.to_ascii_lowercase().as_str() {
             "bring_to_front" | "front" => LayerOrderOp::BringToFront,
             "send_to_back" | "back" => LayerOrderOp::SendToBack,
@@ -1063,18 +1320,8 @@ impl PedeEfMcpServer {
         let (new_bytes, updated_indices) = renderer
             .apply_layer_order(&bytes, req.page_index, &req.object_indices, op)
             .map_err(|e| e.to_string())?;
-        if let Some(out) = &req.output_path {
-            atomic_write(Path::new(out), &new_bytes).map_err(|e| e.to_string())?;
-        }
-        let mut sessions = self.sessions.write().await;
-        if sessions.contains_key(&req.target) {
-            let orig = sessions.get(&req.target).and_then(|h| h.path().map(|p| p.to_path_buf()));
-            if let Ok(mut updated) = PdfDocumentHandle::from_bytes(new_bytes, orig) {
-                let _ = updated.ensure_loaded_doc();
-                updated.refresh_pages();
-                sessions.insert(req.target.clone(), updated);
-            }
-        }
+        self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), new_bytes)
+            .await?;
         ok_json(&serde_json::json!({ "updated_layer_indices": updated_indices }))
     }
 
@@ -1091,12 +1338,7 @@ impl PedeEfMcpServer {
             PageImageFormat::from_extension(ext).unwrap_or(PageImageFormat::Png)
         };
         let dpi = req.dpi.unwrap_or(300);
-        let bytes = self
-            .with_doc_mut(&req.target, |h| {
-                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
-                save_document_to_bytes(doc).map_err(|e| e.to_string())
-            })
-            .await?;
+        let bytes = self.export_bytes_for_target(&req.target).await?;
         let renderer = HybridRenderer::new();
         let written = renderer
             .export_page_as_image_file(&bytes, req.page_index, dpi, fmt, Path::new(&req.output_path))
@@ -1108,12 +1350,714 @@ impl PedeEfMcpServer {
             "bytes_written": written
         }))
     }
+
+    #[tool(description = "Return concise, token-efficient agent workflow rules, coordinate system reference, and tool catalog")]
+    pub async fn pdf_guide(&self, Parameters(req): Parameters<GuideReq>) -> Result<String, String> {
+        let cat_filter = req.category.as_deref().map(|s| s.to_ascii_lowercase());
+        let catalog = [
+            ("session", "pdf_open,pdf_close,pdf_inspect,pdf_export,pdf_project_save,pdf_project_load,pdf_batch"),
+            ("pages", "pdf_merge,pdf_reorder_pages,pdf_delete_pages,pdf_extract_pages,pdf_rotate_pages,pdf_set_orientation,pdf_resize_pages,pdf_export_page_image"),
+            ("search", "pdf_inspect_visual,pdf_find,pdf_replace"),
+            ("objects", "pdf_list_images,pdf_extract_image,pdf_extract_image_mode,pdf_add_image,pdf_remove_image,pdf_images_to_pages,pdf_list_vectors,pdf_extract_vector_svg,pdf_add_shape,pdf_add_svg,pdf_transform_objects,pdf_reorder_layers,pdf_add_watermark"),
+            ("text_fonts", "pdf_list_text,pdf_edit_text,pdf_add_text_box,pdf_change_text_font,pdf_inspect_fonts,pdf_generate_font_set,pdf_extract_font"),
+            ("ocr_codes", "pdf_ocr_page,pdf_scan_codes,pdf_measure"),
+            ("links_meta", "pdf_list_links,pdf_add_link,pdf_edit_link,pdf_remove_link,pdf_add_signature,pdf_get_metadata,pdf_set_metadata"),
+        ];
+        let tools_by_cat: BTreeMap<&str, Vec<&str>> = catalog
+            .into_iter()
+            .filter(|(c, _)| cat_filter.as_ref().is_none_or(|f| c.contains(f)))
+            .map(|(c, list)| (c, list.split(',').collect()))
+            .collect();
+
+        ok_json(&serde_json::json!({
+            "workflow": [
+                "1. Call pdf_open once -> reuse returned session_id for all edits.",
+                "2. Inspect selectively: pass page_index, kind, and limit instead of dumping all objects.",
+                "3. Batch mutations with pdf_batch or pdf_replace -> avoids per-edit round-trips.",
+                "4. Prefer output_path on image/font extract tools to avoid huge base64 strings.",
+                "5. Call pdf_export once with mode='incremental' (gigabyte-fast) or 'clean_repack'."
+            ],
+            "coords": "Origin=(0,0) bottom-left of MediaBox in PDF points: 1pt = 25.4/72 mm = 96/72 px (72pt = 1in). Pages & object indices are 0-based.",
+            "categories": tools_by_cat
+        }))
+    }
+
+    #[tool(description = "Inspect PDFium visual page objects (text, image, path, form) with optional kind filter, offset, and limit")]
+    pub async fn pdf_inspect_visual(&self, Parameters(req): Parameters<InspectVisualReq>) -> Result<String, String> {
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let renderer = HybridRenderer::new();
+        let layout = renderer
+            .inspect_page_visual_objects(&bytes, req.page_index)
+            .map_err(|e| e.to_string())?;
+        let kind_filter = req.kind.as_deref().map(|s| s.to_ascii_lowercase());
+        let mut filtered: Vec<_> = layout
+            .objects
+            .into_iter()
+            .filter(|o| match kind_filter.as_deref() {
+                Some("text") => o.kind == VisualObjectKind::Text,
+                Some("image") => o.kind == VisualObjectKind::Image,
+                Some("path") | Some("vector") => o.kind == VisualObjectKind::Path,
+                Some("form") => o.kind == VisualObjectKind::Form,
+                _ => true,
+            })
+            .collect();
+        let total = filtered.len();
+        let offset = req.offset.unwrap_or(0).min(total);
+        let limit = req.limit.unwrap_or(100);
+        let slice: Vec<_> = filtered.drain(offset..(offset + limit).min(total)).collect();
+        ok_json(&serde_json::json!({
+            "page_index": req.page_index,
+            "width_pt": layout.width_pt,
+            "height_pt": layout.height_pt,
+            "total_matching": total,
+            "offset": offset,
+            "objects": slice
+        }))
+    }
+
+    #[tool(description = "Search text, images, or vector objects across pages by content, font, size, color, or image signature")]
+    pub async fn pdf_find(&self, Parameters(req): Parameters<FindReq>) -> Result<String, String> {
+        let (bytes, page_total) = self
+            .with_doc_mut(&req.target, |h| {
+                let page_total = h.summary().map_err(|e| e.to_string())?.page_count;
+                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+                let bytes = save_document_to_bytes(doc).map_err(|e| e.to_string())?;
+                Ok((bytes, page_total))
+            })
+            .await?;
+        let target_pages: Vec<usize> = match req.pages {
+            Some(p) if !p.is_empty() => p.into_iter().filter(|&i| i < page_total).collect(),
+            _ => (0..page_total).collect(),
+        };
+        let renderer = HybridRenderer::new();
+        let limit = req.limit.unwrap_or(100);
+        let mut matches = Vec::new();
+        for p in target_pages {
+            let layout = renderer
+                .inspect_page_visual_objects(&bytes, p)
+                .unwrap_or_default();
+            for o in &layout.objects {
+                if mcp_object_matches(
+                    o,
+                    req.target_kind.as_deref().unwrap_or("all"),
+                    req.match_mode.as_deref().unwrap_or("content"),
+                    req.query.as_deref().unwrap_or(""),
+                    req.case_sensitive.unwrap_or(false),
+                    req.font_filter.as_deref().unwrap_or(""),
+                    req.size_min,
+                    req.size_max,
+                    req.color_rgb,
+                    req.image_signature,
+                ) {
+                    matches.push(serde_json::json!({
+                        "page_index": p,
+                        "object_index": o.object_index,
+                        "kind": o.kind,
+                        "bounds_pt": [o.x_pt, o.y_pt, o.width_pt, o.height_pt],
+                        "text": o.text,
+                        "font": o.font_name,
+                        "size_pt": o.font_size_pt,
+                        "fill_rgba": o.fill_rgba,
+                        "image_signature": o.image_signature
+                    }));
+                    if matches.len() >= limit {
+                        return ok_json(&serde_json::json!({ "truncated": true, "matches": matches }));
+                    }
+                }
+            }
+        }
+        ok_json(&serde_json::json!({ "truncated": false, "count": matches.len(), "matches": matches }))
+    }
+
+    #[tool(description = "Find and replace matching text, fonts, colors, images, or vector styles across pages in one batch call")]
+    pub async fn pdf_replace(&self, Parameters(req): Parameters<ReplaceReq>) -> Result<String, String> {
+        let (mut bytes, page_total) = self
+            .with_doc_mut(&req.target, |h| {
+                let page_total = h.summary().map_err(|e| e.to_string())?.page_count;
+                let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+                let bytes = save_document_to_bytes(doc).map_err(|e| e.to_string())?;
+                Ok((bytes, page_total))
+            })
+            .await?;
+        let pages: Vec<usize> = match &req.pages {
+            Some(p) if !p.is_empty() => p.iter().copied().filter(|&i| i < page_total).collect(),
+            _ => (0..page_total).collect(),
+        };
+        let repl_img_bytes = match &req.replacement_image_path {
+            Some(p) => Some(std::fs::read(p).map_err(|e| e.to_string())?),
+            None => None,
+        };
+        let renderer = HybridRenderer::new();
+        let mode = req.match_mode.as_deref().unwrap_or("content");
+        let query = req.query.as_deref().unwrap_or("");
+        let cs = req.case_sensitive.unwrap_or(false);
+        let mut modified = 0usize;
+
+        for p in pages {
+            let layout = renderer.inspect_page_visual_objects(&bytes, p).unwrap_or_default();
+            let mut matched_ids = Vec::new();
+            let mut matched_texts = Vec::new();
+            for o in &layout.objects {
+                if mcp_object_matches(
+                    o,
+                    &req.target_kind,
+                    mode,
+                    query,
+                    cs,
+                    req.font_filter.as_deref().unwrap_or(""),
+                    req.size_min,
+                    req.size_max,
+                    req.color_filter,
+                    req.image_signature,
+                ) {
+                    matched_ids.push(o.object_index);
+                    if o.kind == VisualObjectKind::Text {
+                        matched_texts.push((o.object_index, o.text.clone().unwrap_or_default()));
+                    }
+                }
+            }
+            if matched_ids.is_empty() {
+                continue;
+            }
+            if req.delete_matches.unwrap_or(false) {
+                bytes = renderer
+                    .transform_page_objects(&bytes, p, &matched_ids, ObjectTransform::Delete)
+                    .map_err(|e| e.to_string())?;
+                modified += matched_ids.len();
+                continue;
+            }
+            if let Some(new_txt) = &req.new_text {
+                for (oid, orig) in matched_texts {
+                    let next_s = if mode.eq_ignore_ascii_case("content") && !query.is_empty() {
+                        if cs { orig.replace(query, new_txt) } else { replace_ci(&orig, query, new_txt) }
+                    } else {
+                        new_txt.clone()
+                    };
+                    if let Ok((nb, _)) = renderer.edit_text_object_in_original_font(&bytes, p, oid, &next_s) {
+                        bytes = nb;
+                        modified += 1;
+                    }
+                }
+            }
+            if let Some(nf) = &req.new_font_name {
+                bytes = renderer
+                    .change_text_objects_font(&bytes, p, &matched_ids, nf, None)
+                    .map_err(|e| e.to_string())?;
+                modified += matched_ids.len();
+            }
+            if let Some([r, g, b]) = req.new_color_rgb {
+                let upd = ObjectStyleUpdate {
+                    fill_rgba: Some([r, g, b, 255]),
+                    fill_enabled: Some(true),
+                    ..Default::default()
+                };
+                bytes = renderer
+                    .set_objects_style(&bytes, p, &matched_ids, &upd)
+                    .map_err(|e| e.to_string())?;
+                modified += matched_ids.len();
+            }
+            if let Some(img_b) = &repl_img_bytes {
+                for oid in matched_ids {
+                    if let Ok(nb) = renderer.replace_image_object(&bytes, p, oid, img_b) {
+                        bytes = nb;
+                        modified += 1;
+                    }
+                }
+            }
+        }
+        self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), bytes)
+            .await?;
+        ok_json(&serde_json::json!({ "modified_count": modified }))
+    }
+
+    #[tool(description = "Add any of 11 vector shapes (rect, rounded_rect, ellipse, triangle, diamond, pentagon, hexagon, star, line, arrow, double_arrow)")]
+    pub async fn pdf_add_shape(&self, Parameters(req): Parameters<AddShapeReq>) -> Result<String, String> {
+        let kind = parse_shape_kind(&req.shape_kind)?;
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let spec = ShapeSpec {
+            kind,
+            x_pt: req.x_pt,
+            y_pt: req.y_pt,
+            width_pt: req.width_pt,
+            height_pt: req.height_pt,
+            fill_rgba: req.fill_rgba,
+            stroke_rgba: req.stroke_rgba.or(Some([15, 23, 42, 255])),
+            stroke_width_pt: req.stroke_width_pt.unwrap_or(1.5),
+            corner_radius_pt: req.corner_radius_pt.unwrap_or(8.0),
+        };
+        let renderer = HybridRenderer::new();
+        let new_bytes = renderer
+            .add_shape_object(&bytes, req.page_index, &spec)
+            .map_err(|e| e.to_string())?;
+        self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), new_bytes)
+            .await?;
+        ok_json(&serde_json::json!({ "added_shape": req.shape_kind }))
+    }
+
+    #[tool(description = "Import an SVG file or inline SVG markup directly as crisp native PDF vector paths")]
+    pub async fn pdf_add_svg(&self, Parameters(req): Parameters<AddSvgReq>) -> Result<String, String> {
+        let svg_text = if let Some(p) = &req.svg_path {
+            std::fs::read_to_string(p).map_err(|e| e.to_string())?
+        } else if let Some(m) = req.svg_markup {
+            m
+        } else {
+            return Err("provide svg_path or svg_markup".into());
+        };
+        self.with_doc_and_save(&req.target, req.output_path.as_deref(), |h| {
+            let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+            let (w_pt, h_pt) = add_svg_to_page(
+                doc,
+                req.page_index,
+                &svg_text,
+                SvgPlacement {
+                    x_pt: req.x_pt,
+                    y_pt: req.y_pt,
+                    width_pt: req.width_pt,
+                    height_pt: req.height_pt,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            ok_json(&serde_json::json!({ "width_pt": w_pt, "height_pt": h_pt }))
+        })
+        .await
+    }
+
+    #[tool(description = "Change the font of selected visual text object(s) to any standard PDF font or custom .ttf/.otf font file")]
+    pub async fn pdf_change_text_font(&self, Parameters(req): Parameters<ChangeTextFontReq>) -> Result<String, String> {
+        let ttf_bytes = match &req.ttf_path {
+            Some(p) => Some(std::fs::read(p).map_err(|e| e.to_string())?),
+            None => None,
+        };
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let renderer = HybridRenderer::new();
+        let new_bytes = renderer
+            .change_text_objects_font(
+                &bytes,
+                req.page_index,
+                &req.object_indices,
+                &req.font_name,
+                ttf_bytes.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+        self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), new_bytes)
+            .await?;
+        ok_json(&serde_json::json!({ "font": req.font_name, "count": req.object_indices.len() }))
+    }
+
+    #[tool(description = "Transform visual page objects as a group (translate, scale, rotate, flip_h, flip_v, align, set_bounds, delete)")]
+    pub async fn pdf_transform_objects(&self, Parameters(req): Parameters<TransformObjectsReq>) -> Result<String, String> {
+        let op = match req.operation.to_ascii_lowercase().as_str() {
+            "translate" => ObjectTransform::Translate {
+                dx_pt: req.dx_pt.unwrap_or(0.0),
+                dy_pt: req.dy_pt.unwrap_or(0.0),
+            },
+            "scale" => ObjectTransform::Scale {
+                sx: req.sx.unwrap_or(1.0) as f32,
+                sy: req.sy.unwrap_or(1.0) as f32,
+            },
+            "rotate" => ObjectTransform::RotateDeg(req.angle_deg.unwrap_or(0.0)),
+            "flip_h" => ObjectTransform::FlipHorizontal,
+            "flip_v" => ObjectTransform::FlipVertical,
+            "align" => {
+                let edge = match req.align_edge.as_deref().unwrap_or("left").to_ascii_lowercase().as_str() {
+                    "right" => AlignEdge::Right,
+                    "top" => AlignEdge::Top,
+                    "bottom" => AlignEdge::Bottom,
+                    "center_h" => AlignEdge::CenterH,
+                    "center_v" => AlignEdge::CenterV,
+                    _ => AlignEdge::Left,
+                };
+                ObjectTransform::Align(edge)
+            }
+            "set_bounds" => {
+                let [x_pt, y_pt, width_pt, height_pt] = req
+                    .bounds_pt
+                    .ok_or("set_bounds requires bounds_pt=[x,y,w,h]")?;
+                ObjectTransform::SetBounds {
+                    x_pt,
+                    y_pt,
+                    width_pt,
+                    height_pt,
+                }
+            }
+            "delete" => ObjectTransform::Delete,
+            other => return Err(format!("Unknown transform operation '{other}'")),
+        };
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let renderer = HybridRenderer::new();
+        let new_bytes = renderer
+            .transform_page_objects(&bytes, req.page_index, &req.object_indices, op)
+            .map_err(|e| e.to_string())?;
+        self.commit_bytes_to_session(&req.target, req.output_path.as_deref(), new_bytes)
+            .await?;
+        ok_json(&serde_json::json!({ "transformed": req.object_indices.len(), "operation": req.operation }))
+    }
+
+    #[tool(description = "Extract a visual image object by index in raw, transparent_png, or white_bg_png mode")]
+    pub async fn pdf_extract_image_mode(&self, Parameters(req): Parameters<ExtractVisualImageReq>) -> Result<String, String> {
+        let mode = match req.mode.as_deref().unwrap_or("raw").to_ascii_lowercase().as_str() {
+            "transparent" | "transparent_png" => ImageExtractMode::ProcessedTransparent,
+            "white" | "white_bg" | "white_bg_png" => ImageExtractMode::ProcessedWhiteBg,
+            _ => ImageExtractMode::RawOriginal,
+        };
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let renderer = HybridRenderer::new();
+        let ext = renderer
+            .extract_visual_image(&bytes, req.page_index, req.object_index, mode)
+            .map_err(|e| e.to_string())?;
+        if let Some(out) = &req.output_path {
+            atomic_write(Path::new(out), &ext.bytes).map_err(|e| e.to_string())?;
+            ok_json(&serde_json::json!({
+                "output_path": out,
+                "extension": ext.extension,
+                "width": ext.width,
+                "height": ext.height,
+                "has_transparency": ext.has_transparency,
+                "bytes": ext.bytes.len()
+            }))
+        } else {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&ext.bytes);
+            ok_json(&serde_json::json!({
+                "extension": ext.extension,
+                "width": ext.width,
+                "height": ext.height,
+                "has_transparency": ext.has_transparency,
+                "base64": b64
+            }))
+        }
+    }
+
+    #[tool(description = "Scan QR codes and 1D/2D barcodes in an image object, page region, or whole PDF page")]
+    pub async fn pdf_scan_codes(&self, Parameters(req): Parameters<ScanCodesReq>) -> Result<String, String> {
+        let bytes = self.export_bytes_for_target(&req.target).await?;
+        let renderer = HybridRenderer::new();
+        let mut codes = Vec::new();
+        let dpi = req.dpi.unwrap_or(300).clamp(96, 400);
+
+        if let Some(obj_idx) = req.object_index {
+            for mode in [ImageExtractMode::RawOriginal, ImageExtractMode::ProcessedWhiteBg] {
+                if let Ok(ext) = renderer.extract_visual_image(&bytes, req.page_index, obj_idx, mode) {
+                    codes.extend(scan_codes_in_bytes(&ext.bytes));
+                }
+            }
+            if codes.is_empty() {
+                if let Ok(layout) = renderer.inspect_page_visual_objects(&bytes, req.page_index) {
+                    if let Some(vo) = layout.objects.into_iter().find(|o| o.object_index == obj_idx) {
+                        if let Ok(found) = renderer.scan_region_codes(
+                            &bytes,
+                            req.page_index,
+                            [vo.x_pt, vo.y_pt, vo.width_pt.max(8.0), vo.height_pt.max(8.0)],
+                            dpi,
+                        ) {
+                            codes.extend(found);
+                        }
+                    }
+                }
+            }
+        } else if let Some(crop) = req.crop_rect_pt {
+            let found = renderer
+                .scan_region_codes(&bytes, req.page_index, crop, dpi)
+                .map_err(|e| e.to_string())?;
+            codes.extend(found);
+        } else {
+            let frame = renderer
+                .render_page_at_dpi(&bytes, req.page_index, dpi, false)
+                .map_err(|e| e.to_string())?;
+            codes.extend(scan_codes_in_rgba(frame.width, frame.height, &frame.rgba));
+        }
+
+        let mut deduped: Vec<pede_ef_core::ops::codes::DecodedCode> = Vec::new();
+        for c in codes {
+            if !deduped.iter().any(|x| x.format == c.format && x.text == c.text) {
+                deduped.push(c);
+            }
+        }
+        ok_json(&serde_json::json!({ "count": deduped.len(), "codes": deduped }))
+    }
+
+    #[tool(description = "Measure exact distance, delta X/Y, and angle between two PDF points or two visual objects in mm, cm, in, pt, or px")]
+    pub async fn pdf_measure(&self, Parameters(req): Parameters<MeasureReq>) -> Result<String, String> {
+        let (a, b) = if let (Some(p1), Some(p2)) = (req.p1_pt, req.p2_pt) {
+            ((p1[0], p1[1]), (p2[0], p2[1]))
+        } else if let (Some(target), Some(pg), Some(oa), Some(ob)) = (
+            req.target.as_deref(),
+            req.page_index,
+            req.object_index_a,
+            req.object_index_b,
+        ) {
+            let bytes = self.export_bytes_for_target(target).await?;
+            let renderer = HybridRenderer::new();
+            let layout = renderer
+                .inspect_page_visual_objects(&bytes, pg)
+                .map_err(|e| e.to_string())?;
+            let va = layout
+                .objects
+                .iter()
+                .find(|o| o.object_index == oa)
+                .ok_or_else(|| format!("object {oa} not found"))?;
+            let vb = layout
+                .objects
+                .iter()
+                .find(|o| o.object_index == ob)
+                .ok_or_else(|| format!("object {ob} not found"))?;
+            (
+                (va.x_pt + va.width_pt * 0.5, va.y_pt + va.height_pt * 0.5),
+                (vb.x_pt + vb.width_pt * 0.5, vb.y_pt + vb.height_pt * 0.5),
+            )
+        } else {
+            return Err("provide p1_pt & p2_pt, or target + page_index + object_index_a & object_index_b".into());
+        };
+
+        let dx_pt = (b.0 - a.0).abs();
+        let dy_pt = (b.1 - a.1).abs();
+        let dist_pt = dx_pt.hypot(dy_pt);
+        let unit = req.unit.as_deref().unwrap_or("mm").to_ascii_lowercase();
+        let pt_per_unit = match unit.as_str() {
+            "cm" => 72.0 / 2.54,
+            "in" => 72.0,
+            "pt" => 1.0,
+            "px" => 72.0 / 96.0,
+            _ => 72.0 / 25.4,
+        };
+        let angle_deg = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
+        ok_json(&serde_json::json!({
+            "unit": unit,
+            "distance": dist_pt / pt_per_unit,
+            "dx": dx_pt / pt_per_unit,
+            "dy": dy_pt / pt_per_unit,
+            "distance_pt": dist_pt,
+            "distance_px_96dpi": dist_pt * 96.0 / 72.0,
+            "angle_deg": angle_deg
+        }))
+    }
+
+    #[tool(description = "Execute a batch of multiple PDF mutations in one round-trip to minimize agent latency and token usage")]
+    pub async fn pdf_batch(&self, Parameters(req): Parameters<BatchReq>) -> Result<String, String> {
+        let count = req.ops.len();
+        self.with_doc_and_save(&req.target, req.output_path.as_deref(), |h| {
+            let doc = h.ensure_loaded_doc().map_err(|e| e.to_string())?;
+            for op in req.ops {
+                match op {
+                    BatchOp::RotatePages { pages, delta_degrees } => {
+                        rotate_pages(doc, &pages, delta_degrees).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::SetOrientation { pages, orientation } => {
+                        let ori = match orientation.to_ascii_lowercase().as_str() {
+                            "landscape" => Orientation::Landscape,
+                            _ => Orientation::Portrait,
+                        };
+                        set_orientation(doc, &pages, ori).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::ResizePages {
+                        pages,
+                        paper_size,
+                        width_pt,
+                        height_pt,
+                        mode,
+                    } => {
+                        let p = parse_paper(&paper_size, width_pt, height_pt)?;
+                        let m = parse_resize_mode(mode.as_deref());
+                        resize_pages(doc, &pages, p, m).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::DeletePages { pages } => {
+                        delete_pages(doc, &pages).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::SetMetadata {
+                        title,
+                        author,
+                        subject,
+                        keywords,
+                    } => {
+                        let mut m = read_metadata(doc);
+                        if title.is_some() { m.title = title; }
+                        if author.is_some() { m.author = author; }
+                        if subject.is_some() { m.subject = subject; }
+                        if keywords.is_some() { m.keywords = keywords; }
+                        write_metadata(doc, &m).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::AddTextBox {
+                        page_index,
+                        x_pt,
+                        y_pt,
+                        width_pt,
+                        height_pt,
+                        text,
+                        font_name,
+                        font_size,
+                        color_rgb,
+                    } => {
+                        let spec = TextBoxSpec {
+                            x_pt,
+                            y_pt,
+                            width_pt,
+                            height_pt,
+                            text,
+                            font_name: font_name.unwrap_or_else(|| "Helvetica".into()),
+                            font_size: font_size.unwrap_or(12.0),
+                            color_rgb: color_rgb.unwrap_or([0, 0, 0]),
+                            bg_color_rgb: None,
+                            border_color_rgb: None,
+                            rotation_deg: 0.0,
+                            align: TextAlign::Left,
+                        };
+                        add_text_box(doc, page_index, &spec).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::AddWatermarkText {
+                        pages,
+                        text,
+                        font_size_pt,
+                        angle_deg,
+                        opacity,
+                    } => {
+                        let total = pede_ef_core::ops::page_ids(doc).len();
+                        let pg_list: Vec<usize> = match pages {
+                            Some(v) if !v.is_empty() => v.into_iter().filter(|&i| i < total).collect(),
+                            _ => (0..total).collect(),
+                        };
+                        let spec = WatermarkSpec {
+                            source: WatermarkSource::Text {
+                                text,
+                                font_name: "Helvetica-Bold".into(),
+                                font_size_pt: font_size_pt.unwrap_or(40.0),
+                                color_rgb: [120, 128, 145],
+                            },
+                            angle_deg: angle_deg.unwrap_or(35.0),
+                            opacity: opacity.unwrap_or(0.25),
+                            ..Default::default()
+                        };
+                        apply_watermark(doc, &pg_list, &spec).map_err(|e| e.to_string())?;
+                    }
+                    BatchOp::AddLink {
+                        page_index,
+                        rect,
+                        uri,
+                        goto_page,
+                    } => {
+                        let target_link = if let Some(u) = uri {
+                            LinkTarget::Uri(u)
+                        } else if let Some(p) = goto_page {
+                            LinkTarget::GoToPage(p)
+                        } else {
+                            return Err("batch add_link requires uri or goto_page".into());
+                        };
+                        add_link(doc, page_index, rect, target_link).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            h.refresh_pages();
+            ok_json(&serde_json::json!({ "executed_ops": count, "page_count": h.pages.len() }))
+        })
+        .await
+    }
+}
+
+fn parse_shape_kind(s: &str) -> Result<ShapeKind, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "rect" | "rectangle" => Ok(ShapeKind::Rect),
+        "rounded" | "rounded_rect" => Ok(ShapeKind::RoundedRect),
+        "ellipse" | "circle" => Ok(ShapeKind::Ellipse),
+        "triangle" => Ok(ShapeKind::Triangle),
+        "diamond" => Ok(ShapeKind::Diamond),
+        "pentagon" => Ok(ShapeKind::Pentagon),
+        "hexagon" => Ok(ShapeKind::Hexagon),
+        "star" => Ok(ShapeKind::Star),
+        "line" => Ok(ShapeKind::Line),
+        "arrow" => Ok(ShapeKind::Arrow),
+        "double_arrow" => Ok(ShapeKind::DoubleArrow),
+        other => Err(format!("unknown shape_kind '{other}'")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mcp_object_matches(
+    o: &pede_ef_render::VisualPageObject,
+    target_kind: &str,
+    match_mode: &str,
+    query: &str,
+    case_sensitive: bool,
+    font_filter: &str,
+    size_min: Option<f32>,
+    size_max: Option<f32>,
+    color_rgb: Option<[u8; 3]>,
+    image_sig: Option<u64>,
+) -> bool {
+    let kind_ok = match target_kind.to_ascii_lowercase().as_str() {
+        "text" => o.kind == VisualObjectKind::Text,
+        "image" => o.kind == VisualObjectKind::Image,
+        "vector" | "path" => o.kind == VisualObjectKind::Path,
+        _ => true,
+    };
+    if !kind_ok || !o.visible {
+        return false;
+    }
+    let close_col = |rgba: [u8; 4], rgb: [u8; 3]| {
+        (rgba[0] as i16 - rgb[0] as i16).abs() <= 14
+            && (rgba[1] as i16 - rgb[1] as i16).abs() <= 14
+            && (rgba[2] as i16 - rgb[2] as i16).abs() <= 14
+    };
+    match match_mode.to_ascii_lowercase().as_str() {
+        "font" | "font_name" => {
+            let f = font_filter.trim().to_ascii_lowercase();
+            f.is_empty()
+                || o.font_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&f)
+        }
+        "size" | "font_size" => {
+            let sz = o.font_size_pt.unwrap_or(12.0);
+            size_min.is_none_or(|m| sz >= m - 0.1) && size_max.is_none_or(|m| sz <= m + 0.1)
+        }
+        "color" => match color_rgb {
+            Some(rgb) => o.fill_rgba.is_some_and(|c| close_col(c, rgb))
+                || o.stroke_rgba.is_some_and(|c| close_col(c, rgb)),
+            None => true,
+        },
+        "object_name" => {
+            let q = query.trim().trim_start_matches('#').to_ascii_lowercase();
+            q.is_empty()
+                || format!("{}", o.object_index).contains(&q)
+                || format!("{:.0}x{:.0}", o.width_pt, o.height_pt).contains(&q)
+        }
+        _ => {
+            if let Some(sig) = image_sig {
+                return o.kind == VisualObjectKind::Image && o.image_signature == Some(sig);
+            }
+            if query.trim().is_empty() {
+                return true;
+            }
+            let txt = o.text.as_deref().unwrap_or("");
+            if case_sensitive {
+                txt.contains(query)
+            } else {
+                txt.to_ascii_lowercase().contains(&query.to_ascii_lowercase())
+            }
+        }
+    }
+}
+
+fn replace_ci(src: &str, query: &str, rep: &str) -> String {
+    let ls = src.to_ascii_lowercase();
+    let lq = query.to_ascii_lowercase();
+    if ls.len() != src.len() || lq.is_empty() {
+        return src.replace(query, rep);
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut pos = 0;
+    while let Some(idx) = ls[pos..].find(&lq) {
+        out.push_str(&src[pos..pos + idx]);
+        out.push_str(rep);
+        pos += idx + query.len();
+    }
+    out.push_str(&src[pos..]);
+    out
 }
 
 #[tool_handler(
     name = "pede-ef",
-    version = "0.2.0",
-    instructions = "pede-ef high-performance Rust PDF manipulator MCP server. Use pdf_open for gigabyte-scale multi-step edits, or pass file paths directly."
+    version = "0.3.0",
+    instructions = "pede-ef high-performance Rust PDF MCP server. Token rules: call pdf_guide first if unsure; call pdf_open once & reuse session_id; pass kind/limit/pages filters to inspect calls; batch edits via pdf_batch or pdf_replace; prefer output_path over base64; coords are PDF pt (72pt=1in, 25.4/72 mm) from bottom-left."
 )]
 impl ServerHandler for PedeEfMcpServer {}
 

@@ -2,6 +2,7 @@ use crate::error::{CoreError, Result};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
+pub mod codes;
 pub mod export;
 pub mod fonts;
 pub mod fs_props;
@@ -11,6 +12,7 @@ pub mod merge;
 pub mod metadata;
 pub mod pages;
 pub mod sign;
+pub mod svg;
 pub mod text;
 pub mod vectors;
 pub mod watermark;

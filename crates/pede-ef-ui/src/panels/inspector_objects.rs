@@ -1,18 +1,21 @@
+use crate::app::{open_add_link_for_selection, trigger_qr_scan_selection};
 use crate::canvas::{
     apply_object_transform, apply_style_to_selection, commit_inline_text_edit,
-    copy_image_to_clipboard, copy_text_formatting, copy_text_to_clipboard, paste_text_formatting,
+    copy_image_to_clipboard, copy_text_formatting, copy_text_to_clipboard,
+    copy_visual_image_to_clipboard, extract_selected_visual_image_dialog, paste_text_formatting,
 };
-use crate::icons::{icon_button, IconKind};
-use crate::state::{format_byte_size, ActiveTool, AppState, SelectSimilarMode};
+use crate::icons::{draw_icon, icon_button, IconKind};
+use crate::state::{fit_image_placement, format_byte_size, ActiveTool, AppState, SelectSimilarMode};
 use crate::theme::to_color32;
-use crate::widgets::figma_number_field;
+use crate::widgets::{figma_number_field, show_grouped_font_picker};
 use eframe::egui;
 use pede_ef_core::atomic_write;
 use pede_ef_core::ops::images::{add_image_to_page, extract_image_original, remove_image_from_page, ImagePlacement};
 use pede_ef_core::ops::text::edit_text_run;
 use pede_ef_core::ops::vectors::export_vector_to_svg;
 use pede_ef_render::{
-    AlignEdge, ObjectStyleUpdate, ObjectTransform, ShapeKind, VisualObjectKind,
+    render_atlas_text_to_png, AlignEdge, ImageExtractMode, ObjectStyleUpdate, ObjectTransform,
+    OcrMode, ShapeKind, VisualObjectKind,
 };
 
 pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
@@ -90,10 +93,21 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             });
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small("Mode:");
+                        ui.selectable_value(&mut state.ocr_mode, OcrMode::ApproximateFont, "Approx Font");
+                        ui.selectable_value(&mut state.ocr_mode, OcrMode::GenerateVectorFont, "Vector .ttf");
+                        ui.selectable_value(&mut state.ocr_mode, OcrMode::CroppedGlyphAtlas, "Crop Atlas");
+                    });
                     ui.checkbox(
                         &mut state.ocr_replace_background,
                         "Cover scanned raster behind arranged text",
                     );
+                    ui.checkbox(
+                        &mut state.ocr_mimic_scan,
+                        "Mimic scanned font size, width & scan ink appearance",
+                    );
+                    state.ocr_generate_font = state.ocr_mode == OcrMode::GenerateVectorFont;
                     ui.horizontal_wrapped(|ui| {
                         let can_scan = !state.ocr_in_progress && state.page_count() > 0;
                         if ui
@@ -114,6 +128,34 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.colored_label(accent, "Scanning page(s) with OCR model...");
                     } else if let Some(summary) = &state.ocr_last_summary {
                         ui.small(summary);
+                    }
+                    if !state.ocr_suggested_fonts.is_empty() {
+                        ui.small("Nearest similar installed fonts:");
+                        let suggestions = state.ocr_suggested_fonts.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            for fam in suggestions {
+                                if ui.small_button(&fam).clicked() {
+                                    state.textbox_font = fam.clone();
+                                    state.log(format!("Selected OCR-matched font '{fam}'"));
+                                }
+                            }
+                        });
+                    }
+                    if let Some(ttf_bytes) = state.ocr_generated_ttf.clone() {
+                        let glyph_cnt = state.ocr_generated_chars.len();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(format!("Scan Vector Font ({glyph_cnt} glyphs):"));
+                            if ui.small_button("Save .ttf...").clicked() {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name("scanned_font.ttf")
+                                    .add_filter("TrueType Font", &["ttf"])
+                                    .save_file()
+                                {
+                                    let _ = atomic_write(&dest, &ttf_bytes);
+                                    state.log(format!("Saved scanned vector font to {}", dest.display()));
+                                }
+                            }
+                        });
                     }
 
                     ui.separator();
@@ -250,12 +292,16 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
 
             let cur_rot = primary.as_ref().map(|o| o.rotation_deg as f64).unwrap_or(0.0);
             let id_rot = ui.scope_id().with("insp_rot");
-            if let Some(target_rot) = figma_number_field(ui, id_rot, "∠", cur_rot, "°", -360.0, 360.0, 1.0) {
-                let delta = (target_rot - cur_rot) as f32;
-                if delta.abs() > 0.05 {
-                    apply_object_transform(state, ObjectTransform::RotateDeg(delta), &format!("Rotate {:.1}°", target_rot));
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                draw_icon(ui.painter(), icon_rect, IconKind::Angle, accent);
+                if let Some(target_rot) = figma_number_field(ui, id_rot, "Rot", cur_rot, "°", -360.0, 360.0, 1.0) {
+                    let delta = (target_rot - cur_rot) as f32;
+                    if delta.abs() > 0.05 {
+                        apply_object_transform(state, ObjectTransform::RotateDeg(delta), &format!("Rotate {:.1}°", target_rot));
+                    }
                 }
-            }
+            });
 
             // Fill & Stroke Styling (works on single OR multi-selected Path/Text groups!)
             let selected_has_path_or_text = state.visual_layout.objects.iter().any(|o| {
@@ -318,7 +364,7 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
 
-            // Select Similar shortcuts row
+            // Select Similar & Selection Actions row
             ui.horizontal_wrapped(|ui| {
                 ui.small("Select Similar:");
                 if primary.as_ref().is_some_and(|o| o.kind == VisualObjectKind::Image) {
@@ -345,6 +391,114 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             });
 
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Embed Link on Selection...").clicked() {
+                    open_add_link_for_selection(state);
+                }
+                if ui.small_button("Scan QR / Barcode").clicked() {
+                    trigger_qr_scan_selection(state);
+                }
+            });
+
+            if let Some(vo) = primary.as_ref().filter(|o| o.kind == VisualObjectKind::Image) {
+                ui.separator();
+                ui.strong("Raw Image & Extraction");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Extract Raw...").clicked() {
+                        extract_selected_visual_image_dialog(
+                            state,
+                            vo.object_index,
+                            ImageExtractMode::RawOriginal,
+                        );
+                    }
+                    if ui.small_button("Transparent PNG...").clicked() {
+                        extract_selected_visual_image_dialog(
+                            state,
+                            vo.object_index,
+                            ImageExtractMode::ProcessedTransparent,
+                        );
+                    }
+                    if ui.small_button("White-BG PNG...").clicked() {
+                        extract_selected_visual_image_dialog(
+                            state,
+                            vo.object_index,
+                            ImageExtractMode::ProcessedWhiteBg,
+                        );
+                    }
+                    if ui.small_button("Copy Image").clicked() {
+                        copy_visual_image_to_clipboard(state, vo.object_index);
+                    }
+                });
+
+                // Scanned Glyph Atlas text editing when selected image matches an atlas field
+                let active_pg = state.active_page;
+                let matching_atlas_idx = state.atlas_fields.iter().position(|af| {
+                    af.page_index == active_pg
+                        && (af.image_object_index == Some(vo.object_index)
+                            || ((af.rect_pt[0] - vo.x_pt).abs() < 12.0
+                                && (af.rect_pt[1] - vo.y_pt).abs() < 12.0))
+                });
+                if let Some(af_idx) = matching_atlas_idx {
+                    ui.separator();
+                    ui.strong("Scanned Glyph Atlas Text Editor");
+                    let atlas_id = state.atlas_fields[af_idx].atlas_id;
+                    let mut draft = state.atlas_fields[af_idx].text.clone();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut draft)
+                                .desired_width(ui.available_width()),
+                        )
+                        .changed()
+                    {
+                        state.atlas_fields[af_idx].text = draft.clone();
+                    }
+                    if ui.button("Apply with Scanned Glyphs").clicked() {
+                        if let Some(atlas) = state.glyph_atlases.iter().find(|a| a.id == atlas_id).cloned()
+                            && let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone())
+                        {
+                            let target_h = ((vo.height_pt / 72.0) * state.ocr_dpi as f64).round().clamp(16.0, 420.0) as u32;
+                            if let Some((png_bytes, tw_px, th_px)) =
+                                render_atlas_text_to_png(&atlas, &draft, target_h)
+                            {
+                                match state.renderer.replace_image_object(
+                                    &bytes,
+                                    active_pg,
+                                    vo.object_index,
+                                    &png_bytes,
+                                ) {
+                                    Ok(nb) => {
+                                        let ratio = (tw_px as f64 / th_px.max(1) as f64).max(0.2);
+                                        let new_w = (vo.height_pt.max(6.0) * ratio).max(4.0);
+                                        let final_bytes = state
+                                            .renderer
+                                            .transform_page_objects(
+                                                &nb,
+                                                active_pg,
+                                                &[vo.object_index],
+                                                ObjectTransform::SetBounds {
+                                                    x_pt: vo.x_pt,
+                                                    y_pt: vo.y_pt,
+                                                    width_pt: new_w,
+                                                    height_pt: vo.height_pt,
+                                                },
+                                            )
+                                            .unwrap_or(nb);
+                                        state.atlas_fields[af_idx].rect_pt[2] = new_w;
+                                        state.apply_pdfium_mutation(
+                                            format!("Edited scanned atlas field -> \"{draft}\""),
+                                            final_bytes,
+                                        );
+                                    }
+                                    Err(e) => state.log(format!("Atlas replace failed: {e}")),
+                                }
+                            } else {
+                                state.log("Atlas compose failed: no matching glyph sprites.");
+                            }
+                        }
+                    }
+                }
+            }
+
             // Typography section when primary selection is Text
             if let Some(vo) = primary.as_ref().filter(|o| o.kind == VisualObjectKind::Text) {
                 ui.separator();
@@ -366,6 +520,39 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                         &format!("Set font size {:.1}pt", next_sz),
                     );
                 }
+
+                // Grouped Font Switcher (Document / Scanned & Generated / Machine Styles)
+                let text_ids: Vec<usize> = state
+                    .visual_layout
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        state.selected_visual_objects.contains(&o.object_index)
+                            && o.kind == VisualObjectKind::Text
+                    })
+                    .map(|o| o.object_index)
+                    .collect();
+                let cur_font = vo.font_name.clone().unwrap_or_else(|| "Helvetica".into());
+                if let Some(choice) =
+                    show_grouped_font_picker(ui, "change_text_font_combo", state, &cur_font)
+                {
+                    if let Some(pdf_bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) {
+                        match state.renderer.change_text_objects_font(
+                            &pdf_bytes,
+                            state.active_page,
+                            &text_ids,
+                            &choice.family,
+                            choice.ttf_bytes.as_deref(),
+                        ) {
+                            Ok(nb) => state.apply_pdfium_mutation(
+                                format!("Changed font to '{}' ({})", choice.family, choice.style_label),
+                                nb,
+                            ),
+                            Err(e) => state.log(format!("Font change failed: {e}")),
+                        }
+                    }
+                }
+
                 ui.horizontal(|ui| {
                     if ui.small_button("Copy Style").clicked() {
                         copy_text_formatting(state);
@@ -388,15 +575,10 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
         // Vector Shape Defaults (also shown whenever AddShape tool is active!)
         if state.active_tool == ActiveTool::AddShape {
             ui.strong("New Shape Settings");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Type:");
-                for (k, lbl) in [
-                    (ShapeKind::Rect, "Rect"),
-                    (ShapeKind::Ellipse, "Circle"),
-                    (ShapeKind::Line, "Line"),
-                    (ShapeKind::Arrow, "Arrow"),
-                ] {
-                    ui.selectable_value(&mut state.active_shape_kind, k, lbl);
+                for &k in ShapeKind::all() {
+                    ui.selectable_value(&mut state.active_shape_kind, k, k.label());
                 }
             });
             ui.horizontal(|ui| {
@@ -406,6 +588,17 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.color_edit_button_srgba_unmultiplied(&mut state.shape_stroke_rgba);
                 ui.add(egui::DragValue::new(&mut state.shape_stroke_width).speed(0.2).range(0.5..=24.0).suffix("pt"));
             });
+            if state.active_shape_kind == ShapeKind::RoundedRect {
+                ui.horizontal(|ui| {
+                    ui.label("Corner radius:");
+                    ui.add(
+                        egui::DragValue::new(&mut state.shape_corner_radius)
+                            .speed(0.25)
+                            .range(0.0..=64.0)
+                            .suffix("pt"),
+                    );
+                });
+            }
             ui.separator();
         }
 
@@ -593,23 +786,11 @@ pub fn show_objects_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     .pick_file()
                 {
                     if let Ok(bytes) = std::fs::read(&p) {
+                        let placement = fit_image_placement(&bytes, 72.0, 400.0, 180.0, false);
                         let before = state.snapshot_before_mutation();
                         let page = state.active_page;
                         if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
-                            if add_image_to_page(
-                                doc,
-                                page,
-                                &bytes,
-                                ImagePlacement {
-                                    x_pt: 72.0,
-                                    y_pt: 400.0,
-                                    width_pt: 180.0,
-                                    height_pt: 120.0,
-                                    rotation_deg: 0.0,
-                                },
-                            )
-                            .is_ok()
-                            {
+                            if add_image_to_page(doc, page, &bytes, placement).is_ok() {
                                 state.commit_mutation(format!("Added image {}", p.display()), before);
                                 state.active_tool = ActiveTool::Select;
                             }

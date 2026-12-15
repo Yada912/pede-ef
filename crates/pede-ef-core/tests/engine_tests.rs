@@ -1,11 +1,13 @@
 use image::{ImageBuffer, ImageEncoder, Rgba};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream};
+use pede_ef_core::ops::codes::{classify_code_text, CodeContentKind};
 use pede_ef_core::ops::export::{export_document, save_document_to_bytes, ExportMode};
 use pede_ef_core::ops::fonts::{generate_font_set_package, inspect_fonts};
 use pede_ef_core::ops::images::{
-    add_image_to_page, extract_image_original, insert_images_as_pages, list_page_images,
-    remove_image_from_page, ImagePlacement, OriginalImageFormat,
+    add_image_to_page, extract_image_flattened_white, extract_image_original,
+    extract_image_raw_unmasked, insert_images_as_pages, list_page_images, remove_image_from_page,
+    ImagePlacement, OriginalImageFormat,
 };
 use pede_ef_core::ops::links::{add_link, list_page_links, remove_link, update_link, LinkTarget};
 use pede_ef_core::ops::merge::{merge_pdfs, MergeInput};
@@ -15,6 +17,7 @@ use pede_ef_core::ops::pages::{
     Orientation, PaperSize, ResizeMode,
 };
 use pede_ef_core::ops::sign::{add_signature, SignatureAppearance, SignatureOptions};
+use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
 use pede_ef_core::ops::text::{add_text_box, edit_text_run, list_page_text_runs, TextAlign, TextBoxSpec};
 use pede_ef_core::ops::vectors::{export_vector_to_svg, list_page_vectors};
 use pede_ef_core::{EditHistory, PdfDocumentHandle, SafeProject};
@@ -697,4 +700,101 @@ fn watermark_extended_metadata_signatures_and_previous_revisions() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn svg_import_raw_image_modes_and_code_classification() {
+    // 1. Create blank single-page document
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let cid = doc.add_object(Object::Stream(Stream::new(Dictionary::new(), Vec::new())));
+    let mut p = Dictionary::new();
+    p.set("Type", Object::Name(b"Page".to_vec()));
+    p.set("Parent", Object::Reference(pages_id));
+    p.set(
+        "MediaBox",
+        Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+    );
+    p.set("Contents", Object::Reference(cid));
+    let p_id = doc.add_object(Object::Dictionary(p));
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Reference(p_id)]));
+    pages.set("Count", Object::Integer(1));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let cat_id = doc.add_object(Object::Dictionary({
+        let mut d = Dictionary::new();
+        d.set("Type", Object::Name(b"Catalog".to_vec()));
+        d.set("Pages", Object::Reference(pages_id));
+        d
+    }));
+    doc.trailer.set("Root", Object::Reference(cat_id));
+
+    // 2. Import SVG vector artwork onto page
+    let svg = r##"<svg width="120" height="80" viewBox="0 0 120 80">
+        <rect x="10" y="10" width="100" height="60" fill="#ff0000" stroke="#0000ff" stroke-width="2"/>
+        <circle cx="60" cy="40" r="18" fill="#00aa00"/>
+    </svg>"##;
+    let (vw, vh) = add_svg_to_page(
+        &mut doc,
+        0,
+        svg,
+        SvgPlacement {
+            x_pt: 72.0,
+            y_pt: 500.0,
+            width_pt: None,
+            height_pt: None,
+        },
+    )
+    .unwrap();
+    assert!((vw - 90.0).abs() < 1.0 && (vh - 60.0).abs() < 1.0);
+    let vecs = list_page_vectors(&doc, 0).unwrap();
+    assert!(vecs.len() >= 2, "Expected imported SVG shapes as PDF vector objects");
+
+    // 3. Embed transparent RGBA PNG and verify Raw Unmasked vs White-BG Flattened extraction
+    let mut img = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(8, 8);
+    for y in 0..8 {
+        for x in 0..8 {
+            if x >= 2 && x <= 5 && y >= 2 && y <= 5 {
+                img.put_pixel(x, y, Rgba([10, 40, 210, 255]));
+            } else {
+                // Transparent pixel carrying non-white underlying RGB color
+                img.put_pixel(x, y, Rgba([200, 30, 30, 0]));
+            }
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes))
+        .write_image(&img, 8, 8, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    add_image_to_page(
+        &mut doc,
+        0,
+        &png_bytes,
+        ImagePlacement {
+            x_pt: 250.0,
+            y_pt: 500.0,
+            width_pt: 64.0,
+            height_pt: 64.0,
+            rotation_deg: 0.0,
+        },
+    )
+    .unwrap();
+    let imgs = list_page_images(&doc, 0).unwrap();
+    assert_eq!(imgs.len(), 1);
+    let raw_unmasked = extract_image_raw_unmasked(&doc, imgs[0].object_id).unwrap();
+    let raw_decoded = image::load_from_memory(&raw_unmasked.bytes).unwrap().to_rgba8();
+    // Raw unmasked preserves underlying red pixel in corner without alpha compositing
+    assert_eq!(raw_decoded.get_pixel(0, 0).0[0], 200);
+
+    let flat_white = extract_image_flattened_white(&doc, imgs[0].object_id).unwrap();
+    let flat_decoded = image::load_from_memory(&flat_white.bytes).unwrap().to_rgba8();
+    // Transparent corner composites cleanly to pure white [255, 255, 255]
+    assert_eq!(flat_decoded.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    assert_eq!(flat_decoded.get_pixel(3, 3).0, [10, 40, 210, 255]);
+
+    // 4. QR/barcode payload classification
+    let (k, link) = classify_code_text("WIFI:S:OfficeNet;T:WPA;P:pass;;");
+    assert_eq!(k, CodeContentKind::Wifi);
+    assert!(link.is_none());
 }

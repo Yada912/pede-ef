@@ -296,3 +296,199 @@ mod tests {
         assert_eq!(eval_math_expr("not_math"), None);
     }
 }
+
+/// Font choice returned by [`show_grouped_font_picker`].
+#[derive(Debug, Clone)]
+pub struct PickedFontChoice {
+    pub family: String,
+    pub style_label: String,
+    pub ttf_bytes: Option<Vec<u8>>,
+    pub atlas_id: Option<u64>,
+}
+
+/// Grouped, searchable, style-expandable font picker separating:
+/// 1) Document Fonts, 2) Scanned & Generated Fonts, and 3) Machine / System Fonts.
+pub fn show_grouped_font_picker(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    state: &mut crate::state::AppState,
+    selected_label: &str,
+) -> Option<PickedFontChoice> {
+    state.ensure_panel_inspection_synced(true);
+    let mut picked: Option<PickedFontChoice> = None;
+
+    ui.horizontal(|ui| {
+        ui.small("Filter:");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.text_font_search)
+                .desired_width((ui.available_width() - 48.0).clamp(90.0, 200.0))
+                .hint_text("Search document / scan / system fonts..."),
+        );
+    });
+    let q = state.text_font_search.trim().to_ascii_lowercase();
+
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_label)
+        .width(ui.available_width().clamp(140.0, 260.0))
+        .show_ui(ui, |ui| {
+            // 1. Document Fonts (with standard PDF bases + inspected PDF fonts)
+            ui.strong("Document Fonts");
+            for std_f in ["Helvetica", "Times-Roman", "Courier"] {
+                if q.is_empty() || std_f.to_ascii_lowercase().contains(&q) {
+                    if ui.selectable_label(selected_label == std_f, std_f).clicked() {
+                        picked = Some(PickedFontChoice {
+                            family: std_f.to_string(),
+                            style_label: "Regular".into(),
+                            ttf_bytes: None,
+                            atlas_id: None,
+                        });
+                    }
+                }
+            }
+            for df in state.doc_fonts.clone() {
+                if !q.is_empty() && !df.clean_name.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                let tag = if df.embedded_stream_id.is_some() {
+                    format!("{} [Embedded]", df.clean_name)
+                } else {
+                    df.clean_name.clone()
+                };
+                if ui
+                    .selectable_label(selected_label == df.clean_name, &tag)
+                    .clicked()
+                {
+                    let bytes = state.handle.as_ref().and_then(|h| h.doc()).and_then(|doc| {
+                        pede_ef_core::ops::fonts::extract_font_binary(doc, &df)
+                            .ok()
+                            .map(|(bytes, _)| bytes)
+                    });
+                    picked = Some(PickedFontChoice {
+                        family: df.clean_name.clone(),
+                        style_label: df.subtype.clone(),
+                        ttf_bytes: bytes,
+                        atlas_id: None,
+                    });
+                }
+            }
+
+            // 2. Scanned & Generated Fonts (Vector TTF + Cropped Glyph Atlases)
+            if !state.generated_vector_fonts.is_empty()
+                || !state.glyph_atlases.is_empty()
+                || state.ocr_generated_ttf.is_some()
+                || !state.ocr_suggested_fonts.is_empty()
+            {
+                ui.separator();
+                ui.strong("Scanned & Generated Fonts");
+                for gf in state.generated_vector_fonts.clone() {
+                    if !q.is_empty() && !gf.name.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let badge = if gf.from_vectors { "Vector TTF" } else { "Scan TTF" };
+                    let lbl = format!("{} [{badge}, {} glyphs]", gf.name, gf.chars.len());
+                    if ui.selectable_label(selected_label == gf.name, lbl).clicked() {
+                        picked = Some(PickedFontChoice {
+                            family: gf.name.clone(),
+                            style_label: badge.into(),
+                            ttf_bytes: Some(gf.ttf_bytes),
+                            atlas_id: None,
+                        });
+                    }
+                }
+                if state.generated_vector_fonts.is_empty()
+                    && let Some(ttf) = state.ocr_generated_ttf.clone()
+                {
+                    let lbl = format!("PedeEfScanned [Scan TTF, {} glyphs]", state.ocr_generated_chars.len());
+                    if ui.selectable_label(false, lbl).clicked() {
+                        picked = Some(PickedFontChoice {
+                            family: "PedeEfScanned".into(),
+                            style_label: "Scan TTF".into(),
+                            ttf_bytes: Some(ttf),
+                            atlas_id: None,
+                        });
+                    }
+                }
+                for at in state.glyph_atlases.clone() {
+                    if !q.is_empty() && !at.name.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let lbl = format!("{} [Cropped Atlas, {} glyphs]", at.name, at.glyphs.len());
+                    if ui.selectable_label(false, lbl).clicked() {
+                        picked = Some(PickedFontChoice {
+                            family: at.name.clone(),
+                            style_label: "Cropped Atlas".into(),
+                            ttf_bytes: None,
+                            atlas_id: Some(at.id),
+                        });
+                    }
+                }
+                for fam in state.ocr_suggested_fonts.clone() {
+                    if !q.is_empty() && !fam.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let lbl = format!("{fam} [OCR Closest Match]");
+                    if ui.selectable_label(selected_label == fam, lbl).clicked() {
+                        let bytes = state.theme.load_family_bytes(&fam, false, false);
+                        picked = Some(PickedFontChoice {
+                            family: fam,
+                            style_label: "Closest Match".into(),
+                            ttf_bytes: bytes,
+                            atlas_id: None,
+                        });
+                    }
+                }
+            }
+
+            // 3. Machine / System Fonts (expandable by style/weight variants)
+            ui.separator();
+            ui.strong("Machine / System Fonts");
+            let styles_snapshot: Vec<(String, Vec<crate::theme::SystemFontStyle>)> = state
+                .theme
+                .system_font_styles
+                .iter()
+                .filter(|(fam, _)| q.is_empty() || fam.to_ascii_lowercase().contains(&q))
+                .take(45)
+                .map(|(f, s)| (f.clone(), s.clone()))
+                .collect();
+
+            for (fam, styles) in styles_snapshot {
+                if styles.len() <= 1 {
+                    let st = styles.first();
+                    let style_lbl = st.map(|s| s.style_label.as_str()).unwrap_or("Regular");
+                    if ui.selectable_label(selected_label == fam, &fam).clicked() {
+                        let bytes = st.and_then(|s| state.theme.load_face_bytes(s.face_id));
+                        picked = Some(PickedFontChoice {
+                            family: fam,
+                            style_label: style_lbl.to_string(),
+                            ttf_bytes: bytes,
+                            atlas_id: None,
+                        });
+                    }
+                } else {
+                    ui.collapsing(format!("{fam} ({} styles)", styles.len()), |ui| {
+                        for st in &styles {
+                            let full_name = if st.style_label == "Regular" {
+                                fam.clone()
+                            } else {
+                                format!("{fam}-{}", st.style_label.replace(' ', ""))
+                            };
+                            if ui
+                                .selectable_label(selected_label == full_name, &st.style_label)
+                                .clicked()
+                            {
+                                let bytes = state.theme.load_face_bytes(st.face_id);
+                                picked = Some(PickedFontChoice {
+                                    family: full_name,
+                                    style_label: st.style_label.clone(),
+                                    ttf_bytes: bytes,
+                                    atlas_id: None,
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+    picked
+}
