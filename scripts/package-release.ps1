@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.4.0",
     [string]$ExePath = "target\release\pede-ef.exe",
     [string]$PdfiumPath = "vendor\pdfium\pdfium.dll",
     [string]$OutDir = "dist"
@@ -33,8 +33,8 @@ No registry keys or %APPDATA% folders are required.
 
 1. GUI Mode:
    - Double-click pede-ef.exe (or drag any .pdf / .pedeef onto it).
-   - Portable settings (themes/, mods/, workspace_layout.json, pdfium.dll) are
-     automatically loaded from the folder containing pede-ef.exe.
+   - Portable settings (themes/, mods/, workspace_layout.json, display_prefs.json,
+     shortcuts.json, pdfium.dll) are automatically loaded from the folder containing pede-ef.exe.
 
 2. CLI Usage:
    pede-ef.exe [optional-file.pdf] [--theme themes\light.json]
@@ -71,6 +71,7 @@ Copy-Item (Join-Path $Root "themes") (Join-Path $FullDir "themes") -Recurse
 Copy-Item (Join-Path $Root "mods") (Join-Path $FullDir "mods") -Recurse
 Copy-Item (Join-Path $Root "README.md") (Join-Path $FullDir "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $FullDir "LICENSE")
+Copy-Item (Join-Path $Root "NOTICE") (Join-Path $FullDir "NOTICE")
 Set-Content -Path (Join-Path $FullDir "PORTABLE_QUICKSTART.txt") -Value $PortableQuickstart -Encoding UTF8
 
 $FullZip = Join-Path $ResolvedOut "$FullName.zip"
@@ -86,6 +87,7 @@ Copy-Item (Join-Path $Root "themes") (Join-Path $LiteDir "themes") -Recurse
 Copy-Item (Join-Path $Root "scripts\fetch-pdfium.ps1") (Join-Path $LiteDir "scripts\fetch-pdfium.ps1")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $LiteDir "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $LiteDir "LICENSE")
+Copy-Item (Join-Path $Root "NOTICE") (Join-Path $LiteDir "NOTICE")
 Set-Content -Path (Join-Path $LiteDir "PORTABLE_QUICKSTART.txt") -Value $PortableQuickstart -Encoding UTF8
 
 $LiteZip = Join-Path $ResolvedOut "$LiteName.zip"
@@ -114,6 +116,7 @@ Set-Content -Path (Join-Path $McpDir "mcp-config.example.json") -Value $McpExamp
 Copy-Item (Join-Path $Root "docs\MCP_AGENT_GUIDE.md") (Join-Path $McpDir "MCP_AGENT_GUIDE.md")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $McpDir "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $McpDir "LICENSE")
+Copy-Item (Join-Path $Root "NOTICE") (Join-Path $McpDir "NOTICE")
 
 $McpZip = Join-Path $ResolvedOut "$McpName.zip"
 New-CleanZip $McpDir $McpZip

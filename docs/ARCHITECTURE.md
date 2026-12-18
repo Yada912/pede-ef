@@ -7,12 +7,17 @@ flowchart TD
     app["pede-ef-app (CLI / GUI + --mcp entry)"] --> ui["pede-ef-ui (eframe/egui, dock, canvas, rulers)"]
     app --> mcp["pede-ef-mcp (rmcp stdio server, 49 tools)"]
     ui --> render["pede-ef-render (Hybrid PDFium + wireframe, 3-mode OCR, glyph_font, glyph_atlas)"]
-    ui --> core["pede-ef-core (memmap2, lopdf ops, SVG, rxing codes)"]
-    ui --> plugin["pede-ef-plugin-api (ThemeSpec, ModManifest, PanelId::Measurements, etc.)"]
+    ui --> core["pede-ef-core (memmap2, lopdf ops, tables, formulas, SVG, rxing codes, ttf-parser)"]
+    ui --> plugin["pede-ef-plugin-api (ThemeSpec + opacity/bg, drop-in Mods, PanelId, CommandRegistry)"]
     mcp --> render
     mcp --> core
     render --> core
 ```
+
+## Knowledge Graph Maintenance (`graphify-out/`)
+
+- The persistent workspace knowledge graph lives in `graphify-out/` (`graph.json`, `GRAPH_REPORT.md`, `graph.html`, and community wiki pages under `graphify-out/wiki/index.md`).
+- Agents should check `graphify-out/wiki/index.md` or run `graphify query "<question>"` / `graphify path` / `graphify explain` before broad file reads, and run `graphify update .` after code changes (AST-only, zero LLM cost).
 
 ## Dual-Engine Dataflow
 
@@ -22,10 +27,16 @@ flowchart TD
    - Non-destructive work saves into `.pedeef` project directories with a JSON-lines WAL journal (`safe_project.rs`).
 2. **Visual & Direct-Manipulation Engine (`pede-ef-render`)**:
    - Dynamically binds `vendor/pdfium/pdfium.dll` (via `PDFium`) at runtime; falls back gracefully to a structural wireframe renderer if absent.
-   - Offloads page/thumbnail rasterization to `RenderWorker` backed by a byte-budgeted `RenderCache` (configurable MB budget in Settings).
+   - Offloads page/thumbnail rasterization to `RenderWorker` backed by a byte-budgeted `RenderCache` (configurable MB budget in Settings); multi-page layouts queue full-zoom `RenderJob`s for all visible pages alongside thumbnails.
    - Visual transforms (`translate`, `scale`, `rotate`, `align`, `set_bounds`, `delete`), original-font inline editing, font replacement (`change_text_objects_font`), Z-order layer permutation, and raw/transparent/white-bg image extraction operate in-memory and sync back to `AppState::cached_pdf_bytes` via `apply_pdfium_mutation` (or `commit_bytes_to_session` in MCP).
+   - Multi-page marquee/lasso selection (`multi_page_selection`) spans across all visible pages and applies edits/deletions (`Delete` / `Backspace`) atomically per page.
    - Rendering consistency across visual mutations preserves object clip paths (`transform_clip_paths_raw` via `FPDFPageObj_TransformClipPath`) during transforms and snapshots/restores explicit `SavedObjPaint` colors/stroke attributes across layer reordering and font switching.
    - Multi-mode OCR (`ocr.rs`, `glyph_font.rs`, `glyph_atlas.rs`) enhances crops before WinRT OCR, synthesizes `.ttf` glyphs with closest-font fallback, builds baseline-aligned transparent glyph atlases with 4-edge bilinear background cloning, and powers Box OCR drag-box word selection, while `panels/guide_about.rs` drives `Ctrl+K` ribbon command search, the startup User Guide modal, and the About dialog.
+3. **Structured Extraction, Codes, UI Chrome & Extensibility**:
+   - **Tables (`ops/tables.rs`, `panels/tables.rs`)**: Extracts tables first by parsing vector cell rule outlines + thin filled dividers (`RuledOutline`) with `rowspan`/`colspan` merged-cell reconstruction and booktabs horizontal-rule slicing, then falls back cleanly to whitespace-valley / alignment / wrapping heuristics (`LayoutHeuristic`), supporting consecutive multi-page stitching and export to `.xlsx`, CSV, TSV, Markdown, HTML, and JSON.
+   - **Formulas (`ops/formulas.rs`, `panels/formulas.rs`)**: Reconstructs fractions, superscripts, subscripts, and Greek/math notation into editable LaTeX with live preview, 7 output formats (`LaTeX`, `MathML`, `Unicode`, `AsciiMath`, `Typst`, `PlainText`, `SVG`), and direct SVG placement onto PDF pages.
+   - **QR & Barcodes (`ops/codes.rs`, `panels/codes.rs`)**: Dedicated pop-out studio supporting `ActiveTool::BoxCodeScan`, structured templates, 14 `rxing` encoder formats, transparency/color options, PNG/SVG export, and direct page insertion.
+   - **Unified Panel Chrome, Shortcuts & Drop-in Mods**: Shared `panel_section_card` / `panel_toolbar_bar` / `panel_empty_state` helpers (`widgets.rs`), per-panel `PanelOpenTarget` placement with live screen-rect preview (`layout.rs`, `app.rs`), live key-chord recorder (`shortcuts.rs`, `panels/shortcuts.rs`), full theme opacity/image backgrounds (`theme.rs`, `panels/console_settings.rs`), and auto-discovered folder or single-file `.json` mods (`mods/`).
 
 ## Coordinate & Calibration Math
 

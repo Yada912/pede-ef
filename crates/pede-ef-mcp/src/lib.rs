@@ -2056,7 +2056,7 @@ fn replace_ci(src: &str, query: &str, rep: &str) -> String {
 
 #[tool_handler(
     name = "pede-ef",
-    version = "0.3.0",
+    version = "0.4.0",
     instructions = "pede-ef high-performance Rust PDF MCP server. Token rules: call pdf_guide first if unsure; call pdf_open once & reuse session_id; pass kind/limit/pages filters to inspect calls; batch edits via pdf_batch or pdf_replace; prefer output_path over base64; coords are PDF pt (72pt=1in, 25.4/72 mm) from bottom-left."
 )]
 impl ServerHandler for PedeEfMcpServer {}

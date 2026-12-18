@@ -256,4 +256,338 @@ mod tests {
         assert_eq!(kind, CodeContentKind::Url);
         assert_eq!(link.as_deref(), Some("https://github.com/example/pede-ef"));
     }
+
+    #[test]
+    fn generates_and_roundtrips_qr_code128_datamatrix_and_aztec() {
+        for fmt in [
+            CodeGenFormat::QrCode,
+            CodeGenFormat::Code128,
+            CodeGenFormat::DataMatrix,
+            CodeGenFormat::Aztec,
+        ] {
+            let generated = generate_code_image(&CodeGenOptions {
+                format: fmt,
+                payload: fmt.sample_payload().into(),
+                width_px: if fmt.is_2d() { 260 } else { 320 },
+                height_px: if fmt.is_2d() { 260 } else { 110 },
+                margin: 4,
+                error_correction: QrErrorCorrection::M,
+                fg_rgba: [0, 0, 0, 255],
+                bg_rgba: [255, 255, 255, 255],
+                transparent_bg: false,
+            })
+            .expect("code generation should succeed");
+            assert!(generated.width > 0 && generated.height > 0);
+            assert!(generated.svg.contains("<svg") && generated.svg.contains("<path"));
+            let hits = scan_codes_in_bytes(&generated.png_bytes);
+            assert!(
+                hits.iter().any(|h| h.text == fmt.sample_payload()),
+                "Round-trip decode failed for {:?}: got {:?}",
+                fmt,
+                hits
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CodeGenFormat {
+    #[default]
+    QrCode,
+    Aztec,
+    DataMatrix,
+    Pdf417,
+    Code128,
+    Code39,
+    Code93,
+    Codabar,
+    Ean13,
+    Ean8,
+    UpcA,
+    UpcE,
+    Itf,
+    Telepen,
+}
+
+impl CodeGenFormat {
+    pub fn all() -> &'static [CodeGenFormat] {
+        &[
+            CodeGenFormat::QrCode,
+            CodeGenFormat::Aztec,
+            CodeGenFormat::DataMatrix,
+            CodeGenFormat::Pdf417,
+            CodeGenFormat::Code128,
+            CodeGenFormat::Code39,
+            CodeGenFormat::Code93,
+            CodeGenFormat::Codabar,
+            CodeGenFormat::Ean13,
+            CodeGenFormat::Ean8,
+            CodeGenFormat::UpcA,
+            CodeGenFormat::UpcE,
+            CodeGenFormat::Itf,
+            CodeGenFormat::Telepen,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CodeGenFormat::QrCode => "QR Code (2D)",
+            CodeGenFormat::Aztec => "Aztec (2D)",
+            CodeGenFormat::DataMatrix => "Data Matrix (2D)",
+            CodeGenFormat::Pdf417 => "PDF417 (2D Stacked)",
+            CodeGenFormat::Code128 => "Code 128 (1D)",
+            CodeGenFormat::Code39 => "Code 39 (1D)",
+            CodeGenFormat::Code93 => "Code 93 (1D)",
+            CodeGenFormat::Codabar => "Codabar (1D)",
+            CodeGenFormat::Ean13 => "EAN-13 (1D)",
+            CodeGenFormat::Ean8 => "EAN-8 (1D)",
+            CodeGenFormat::UpcA => "UPC-A (1D)",
+            CodeGenFormat::UpcE => "UPC-E (1D)",
+            CodeGenFormat::Itf => "ITF / Interleaved 2of5",
+            CodeGenFormat::Telepen => "Telepen (1D)",
+        }
+    }
+
+    pub fn is_2d(self) -> bool {
+        matches!(
+            self,
+            CodeGenFormat::QrCode | CodeGenFormat::Aztec | CodeGenFormat::DataMatrix
+        )
+    }
+
+    pub fn rxing_format(self) -> rxing::BarcodeFormat {
+        match self {
+            CodeGenFormat::QrCode => rxing::BarcodeFormat::QR_CODE,
+            CodeGenFormat::Aztec => rxing::BarcodeFormat::AZTEC,
+            CodeGenFormat::DataMatrix => rxing::BarcodeFormat::DATA_MATRIX,
+            CodeGenFormat::Pdf417 => rxing::BarcodeFormat::PDF_417,
+            CodeGenFormat::Code128 => rxing::BarcodeFormat::CODE_128,
+            CodeGenFormat::Code39 => rxing::BarcodeFormat::CODE_39,
+            CodeGenFormat::Code93 => rxing::BarcodeFormat::CODE_93,
+            CodeGenFormat::Codabar => rxing::BarcodeFormat::CODABAR,
+            CodeGenFormat::Ean13 => rxing::BarcodeFormat::EAN_13,
+            CodeGenFormat::Ean8 => rxing::BarcodeFormat::EAN_8,
+            CodeGenFormat::UpcA => rxing::BarcodeFormat::UPC_A,
+            CodeGenFormat::UpcE => rxing::BarcodeFormat::UPC_E,
+            CodeGenFormat::Itf => rxing::BarcodeFormat::ITF,
+            CodeGenFormat::Telepen => rxing::BarcodeFormat::TELEPEN,
+        }
+    }
+
+    pub fn sample_payload(self) -> &'static str {
+        match self {
+            CodeGenFormat::QrCode | CodeGenFormat::Aztec | CodeGenFormat::Pdf417 => {
+                "https://github.com/Yada912/pede-ef"
+            }
+            CodeGenFormat::DataMatrix => "PEDE-EF-DM-2026",
+            CodeGenFormat::Code128 | CodeGenFormat::Code93 | CodeGenFormat::Telepen => "PEDE-EF-128",
+            CodeGenFormat::Code39 => "PEDEEF123",
+            CodeGenFormat::Codabar => "A123456B",
+            CodeGenFormat::Ean13 => "5901234123457",
+            CodeGenFormat::Ean8 => "96385074",
+            CodeGenFormat::UpcA => "012345678905",
+            CodeGenFormat::UpcE => "01234565",
+            CodeGenFormat::Itf => "1234567890",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum QrErrorCorrection {
+    L,
+    #[default]
+    M,
+    Q,
+    H,
+}
+
+impl QrErrorCorrection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QrErrorCorrection::L => "L",
+            QrErrorCorrection::M => "M",
+            QrErrorCorrection::Q => "Q",
+            QrErrorCorrection::H => "H",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeGenOptions {
+    pub format: CodeGenFormat,
+    pub payload: String,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub margin: u32,
+    pub error_correction: QrErrorCorrection,
+    pub fg_rgba: [u8; 4],
+    pub bg_rgba: [u8; 4],
+    pub transparent_bg: bool,
+}
+
+impl Default for CodeGenOptions {
+    fn default() -> Self {
+        Self {
+            format: CodeGenFormat::QrCode,
+            payload: "https://github.com/Yada912/pede-ef".into(),
+            width_px: 280,
+            height_px: 280,
+            margin: 2,
+            error_correction: QrErrorCorrection::M,
+            fg_rgba: [0, 0, 0, 255],
+            bg_rgba: [255, 255, 255, 255],
+            transparent_bg: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedCode {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub png_bytes: Vec<u8>,
+    pub svg: String,
+}
+
+pub fn build_wifi_payload(ssid: &str, password: &str, auth: &str, hidden: bool) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace(':', "\\:");
+    let t = if auth.is_empty() { "WPA" } else { auth };
+    format!(
+        "WIFI:T:{t};S:{};P:{};H:{};;",
+        esc(ssid),
+        esc(password),
+        if hidden { "true" } else { "false" }
+    )
+}
+
+pub fn build_vcard_payload(name: &str, org: &str, phone: &str, email: &str, url: &str) -> String {
+    format!(
+        "BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nORG:{org}\nTEL:{phone}\nEMAIL:{email}\nURL:{url}\nEND:VCARD"
+    )
+}
+
+pub fn build_email_payload(to: &str, subject: &str, body: &str) -> String {
+    if subject.is_empty() && body.is_empty() {
+        format!("mailto:{to}")
+    } else {
+        format!("mailto:{to}?subject={subject}&body={body}")
+    }
+}
+
+pub fn build_sms_payload(phone: &str, msg: &str) -> String {
+    if msg.is_empty() {
+        format!("smsto:{phone}")
+    } else {
+        format!("smsto:{phone}:{msg}")
+    }
+}
+
+pub fn build_geo_payload(lat: &str, lon: &str) -> String {
+    format!("geo:{lat},{lon}")
+}
+
+/// Encodes any supported 1D/2D code into RGBA pixels, crisp PNG bytes, and a compact SVG path.
+pub fn generate_code_image(opts: &CodeGenOptions) -> Result<GeneratedCode, String> {
+    use image::ImageEncoder;
+    use rxing::{EncodeHintValue, EncodeHints, MultiFormatWriter, Writer};
+
+    let payload = opts.payload.trim();
+    if payload.is_empty() {
+        return Err("Payload cannot be empty".into());
+    }
+    let req_w = opts.width_px.clamp(64, 2048) as i32;
+    let req_h = opts.height_px.clamp(48, 2048) as i32;
+
+    let mut hints = EncodeHints::default().with(EncodeHintValue::Margin(opts.margin.min(20).to_string()));
+    match opts.format {
+        CodeGenFormat::QrCode => {
+            hints = hints
+                .with(EncodeHintValue::ErrorCorrection(
+                    opts.error_correction.as_str().to_string(),
+                ))
+                .with(EncodeHintValue::CharacterSet("UTF-8".to_string()));
+        }
+        CodeGenFormat::Aztec => {
+            let pct = match opts.error_correction {
+                QrErrorCorrection::L => "25",
+                QrErrorCorrection::M => "33",
+                QrErrorCorrection::Q => "45",
+                QrErrorCorrection::H => "60",
+            };
+            hints = hints.with(EncodeHintValue::ErrorCorrection(pct.to_string()));
+        }
+        CodeGenFormat::Pdf417 => {
+            let lvl = match opts.error_correction {
+                QrErrorCorrection::L => "1",
+                QrErrorCorrection::M => "2",
+                QrErrorCorrection::Q => "4",
+                QrErrorCorrection::H => "6",
+            };
+            hints = hints.with(EncodeHintValue::ErrorCorrection(lvl.to_string()));
+        }
+        _ => {}
+    }
+
+    let writer = MultiFormatWriter::default();
+    let matrix = writer
+        .encode_with_hints(payload, &opts.format.rxing_format(), req_w, req_h, &hints)
+        .map_err(|e| format!("{:?} encode error: {e}", opts.format))?;
+
+    let w = matrix.getWidth().max(1);
+    let h = matrix.getHeight().max(1);
+    let fg = opts.fg_rgba;
+    let bg = if opts.transparent_bg {
+        [0, 0, 0, 0]
+    } else {
+        opts.bg_rgba
+    };
+
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let mut path_d = String::new();
+    // Run-length horizontal runs per row so vector SVG is crisp & compact.
+    for y in 0..h {
+        let mut x = 0u32;
+        while x < w {
+            let is_dark = matrix.get(x, y);
+            let run_start = x;
+            while x < w && matrix.get(x, y) == is_dark {
+                x += 1;
+            }
+            let run_len = x - run_start;
+            let col = if is_dark { fg } else { bg };
+            for _ in 0..run_len {
+                rgba.extend_from_slice(&col);
+            }
+            if is_dark {
+                path_d.push_str(&format!("M{run_start} {y}h{run_len}v1h-{run_len}z"));
+            }
+        }
+    }
+
+    let mut png_bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png_bytes)
+        .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
+
+    let fg_hex = format!("#{:02X}{:02X}{:02X}", fg[0], fg[1], fg[2]);
+    let bg_rect = if opts.transparent_bg {
+        String::new()
+    } else {
+        format!(
+            "<rect width=\"{w}\" height=\"{h}\" fill=\"#{:02X}{:02X}{:02X}\"/>",
+            bg[0], bg[1], bg[2]
+        )
+    };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" shape-rendering=\"crispEdges\">{bg_rect}<path d=\"{path_d}\" fill=\"{fg_hex}\"/></svg>"
+    );
+
+    Ok(GeneratedCode {
+        width: w,
+        height: h,
+        rgba,
+        png_bytes,
+        svg,
+    })
 }

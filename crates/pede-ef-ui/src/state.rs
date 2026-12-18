@@ -1,10 +1,14 @@
-use crate::layout::{LayoutAction, ToolbarEdge, WorkspaceLayout};
+use crate::layout::{LayoutAction, PanelOpenTarget, ToolbarEdge, WorkspaceLayout};
 use crate::print::PrintDialogState;
+use crate::shortcuts::ShortcutRegistry;
 use crate::theme::ThemeManager;
 use eframe::egui;
-use pede_ef_core::ops::codes::DecodedCode;
+use pede_ef_core::ops::codes::{CodeGenOptions, DecodedCode};
 use pede_ef_core::ops::export::{save_document_to_bytes, ExportMode};
 use pede_ef_core::ops::fonts::PdfFontInfo;
+use pede_ef_core::ops::formulas::{
+    extract_formulas_from_spans, ExtractedFormula, FormulaFormat, FormulaSpan,
+};
 use pede_ef_core::ops::fs_props::{
     format_unix_local, read_os_file_properties, OsFileProperties,
 };
@@ -20,8 +24,12 @@ use pede_ef_core::ops::sign::{
     DigitalSignatureInfo,
 };
 use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
-use pede_ef_core::ops::text::{add_text_box, TextAlign, TextBoxSpec, TextRunInfo};
-use pede_ef_core::ops::vectors::{export_vector_to_svg, PdfVectorObject};
+use pede_ef_core::ops::tables::{
+    extract_table_rules_from_vectors, extract_tables_from_runs_and_rules, ExtractedTable,
+    TableCellSpan, TableDetectionMode, TableRuleSegment,
+};
+use pede_ef_core::ops::text::{add_text_box, list_page_text_runs, TextAlign, TextBoxSpec, TextRunInfo};
+use pede_ef_core::ops::vectors::{export_vector_to_svg, list_page_vectors, PdfVectorObject};
 use pede_ef_core::ops::watermark::WatermarkAnchor;
 use pede_ef_core::{atomic_write, EditHistory, PdfDocumentHandle, SafeProject};
 use pede_ef_plugin_api::{discover_mods, LoadedMod, PanelId};
@@ -31,7 +39,7 @@ use pede_ef_render::{
     VisualObjectKind, VisualPageObject,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -50,6 +58,9 @@ pub enum ActiveTool {
     Sign,
     Measure,
     BoxOcr,
+    BoxCodeScan,
+    BoxTableExtract,
+    BoxFormulaExtract,
 }
 
 impl ActiveTool {
@@ -66,6 +77,9 @@ impl ActiveTool {
             ActiveTool::Sign => "Sign",
             ActiveTool::Measure => "Measure",
             ActiveTool::BoxOcr => "Box OCR",
+            ActiveTool::BoxCodeScan => "Box QR/Barcode",
+            ActiveTool::BoxTableExtract => "Box Table",
+            ActiveTool::BoxFormulaExtract => "Box Formula",
         }
     }
 }
@@ -172,6 +186,78 @@ fn default_true() -> bool {
     true
 }
 
+pub fn default_panel_open_targets() -> BTreeMap<PanelId, PanelOpenTarget> {
+    let mut m = BTreeMap::new();
+    m.insert(PanelId::Find, PanelOpenTarget::PopOutWindow);
+    m.insert(PanelId::Codes, PanelOpenTarget::PopOutWindow);
+    m
+}
+
+#[derive(Clone)]
+pub struct CodesPanelState {
+    pub active_tab: u8,
+    pub decoded: Vec<DecodedCode>,
+    pub source_label: String,
+    pub source_rect: Option<[f64; 4]>,
+    pub gen_opts: CodeGenOptions,
+    pub payload_preset: usize,
+    pub wifi_ssid: String,
+    pub wifi_pass: String,
+    pub wifi_auth: String,
+    pub wifi_hidden: bool,
+    pub vcard_name: String,
+    pub vcard_org: String,
+    pub vcard_phone: String,
+    pub vcard_email: String,
+    pub vcard_url: String,
+    pub email_to: String,
+    pub email_subject: String,
+    pub email_body: String,
+    pub sms_phone: String,
+    pub sms_msg: String,
+    pub geo_lat: String,
+    pub geo_lon: String,
+    pub preview_tex: Option<egui::TextureHandle>,
+    pub preview_png: Vec<u8>,
+    pub preview_svg: String,
+    pub preview_dirty: bool,
+    pub gen_error: Option<String>,
+}
+
+impl Default for CodesPanelState {
+    fn default() -> Self {
+        Self {
+            active_tab: 0,
+            decoded: Vec::new(),
+            source_label: String::new(),
+            source_rect: None,
+            gen_opts: CodeGenOptions::default(),
+            payload_preset: 0,
+            wifi_ssid: "MyNetwork".into(),
+            wifi_pass: String::new(),
+            wifi_auth: "WPA".into(),
+            wifi_hidden: false,
+            vcard_name: "Jane Doe".into(),
+            vcard_org: "Organization".into(),
+            vcard_phone: "+1-555-0100".into(),
+            vcard_email: "jane@example.com".into(),
+            vcard_url: "https://example.com".into(),
+            email_to: "hello@example.com".into(),
+            email_subject: String::new(),
+            email_body: String::new(),
+            sms_phone: "+1-555-0100".into(),
+            sms_msg: "Hello".into(),
+            geo_lat: "37.4220".into(),
+            geo_lon: "-122.0841".into(),
+            preview_tex: None,
+            preview_png: Vec::new(),
+            preview_svg: String::new(),
+            preview_dirty: true,
+            gen_error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DisplayPrefs {
     show_rulers: bool,
@@ -179,6 +265,10 @@ struct DisplayPrefs {
     monitor_physical_ppi: f32,
     #[serde(default = "default_true")]
     show_guide_on_startup: bool,
+    #[serde(default = "default_panel_open_targets")]
+    panel_open_targets: BTreeMap<PanelId, PanelOpenTarget>,
+    #[serde(default)]
+    disabled_mods: BTreeSet<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -707,6 +797,35 @@ pub struct AppState {
     pub font_viewer_cached_key: String,
     pub font_viewer_cached_glyphs: Vec<char>,
     pub font_viewer_atlas_textures: HashMap<(u64, char), egui::TextureHandle>,
+    pub font_viewer_active_style_idx: usize,
+
+    // Tables & Formulas extractors
+    pub extracted_tables: Vec<ExtractedTable>,
+    pub active_table_idx: usize,
+    pub table_merge_multipage: bool,
+    pub table_range_start: usize,
+    pub table_range_end: usize,
+    pub next_table_id: u64,
+    pub extracted_formulas: Vec<ExtractedFormula>,
+    pub active_formula_idx: usize,
+    pub formula_export_format: FormulaFormat,
+    pub next_formula_id: u64,
+
+    // Dedicated QR / Barcode panel
+    pub codes_state: CodesPanelState,
+
+    // Multi-page visual inspection & cross-page selection + Box region capture
+    pub page_visual_cache: HashMap<(u64, usize), PageVisualLayout>,
+    pub multi_page_selection: BTreeMap<usize, BTreeSet<usize>>,
+    pub box_region_drag_start_pt: Option<(usize, f64, f64)>,
+    pub box_region_drag_curr_pt: Option<(usize, f64, f64)>,
+
+    // Shortcuts & Panel placement / hover preview
+    pub shortcuts: ShortcutRegistry,
+    pub recording_shortcut_id: Option<String>,
+    pub panel_open_targets: BTreeMap<PanelId, PanelOpenTarget>,
+    pub disabled_mods: BTreeSet<String>,
+    pub hovered_menu_panel: Option<(PanelId, Option<PanelOpenTarget>)>,
 
     // UI / Themes / Mods / Logs
     pub theme: ThemeManager,
@@ -734,16 +853,38 @@ impl AppState {
         let saved_prefs = std::fs::read_to_string(&prefs_path)
             .ok()
             .and_then(|s| serde_json::from_str::<DisplayPrefs>(&s).ok());
-        let (show_rulers, ruler_unit, monitor_physical_ppi, show_guide_on_startup) = if let Some(p) = saved_prefs {
+        let (
+            show_rulers,
+            ruler_unit,
+            monitor_physical_ppi,
+            show_guide_on_startup,
+            panel_open_targets,
+            disabled_mods,
+        ) = if let Some(p) = saved_prefs {
             (
                 p.show_rulers,
                 p.ruler_unit,
                 p.monitor_physical_ppi.clamp(48.0, 500.0),
                 p.show_guide_on_startup,
+                p.panel_open_targets,
+                p.disabled_mods,
             )
         } else {
-            (true, RulerUnit::Mm, detected_ppi.unwrap_or(96.0), true)
+            (
+                true,
+                RulerUnit::Mm,
+                detected_ppi.unwrap_or(96.0),
+                true,
+                default_panel_open_targets(),
+                BTreeSet::new(),
+            )
         };
+        let mut shortcuts = ShortcutRegistry::load_or_default(&root.join("shortcuts.json"));
+        for m in &mods {
+            if !disabled_mods.contains(&m.manifest.id) {
+                shortcuts.merge_mod_shortcuts(&m.manifest.shortcuts, &m.manifest.id);
+            }
+        }
 
         let pdfium_status = if renderer.is_pdfium_active() {
             format!("PDFium active ({})", renderer.pdfium_source().unwrap_or("ok"))
@@ -989,6 +1130,27 @@ impl AppState {
             font_viewer_cached_key: String::new(),
             font_viewer_cached_glyphs: Vec::new(),
             font_viewer_atlas_textures: HashMap::new(),
+            font_viewer_active_style_idx: 0,
+            extracted_tables: Vec::new(),
+            active_table_idx: 0,
+            table_merge_multipage: true,
+            table_range_start: 1,
+            table_range_end: 5,
+            next_table_id: 1,
+            extracted_formulas: Vec::new(),
+            active_formula_idx: 0,
+            formula_export_format: FormulaFormat::Latex,
+            next_formula_id: 1,
+            codes_state: CodesPanelState::default(),
+            page_visual_cache: HashMap::new(),
+            multi_page_selection: BTreeMap::new(),
+            box_region_drag_start_pt: None,
+            box_region_drag_curr_pt: None,
+            shortcuts,
+            recording_shortcut_id: None,
+            panel_open_targets,
+            disabled_mods,
+            hovered_menu_panel: None,
             theme,
             visible_panels_snapshot: layout.visible_panels(),
             pending_layout_actions: Vec::new(),
@@ -1557,6 +1719,8 @@ impl AppState {
             self.core_inspection_dirty = true;
             self.fonts_dirty = true;
             self.doc_revision = self.doc_revision.wrapping_add(1);
+            self.page_visual_cache.clear();
+            self.multi_page_selection.clear();
             self.textures.clear();
             self.thumb_textures.clear();
             for p in 0..cnt {
@@ -1599,6 +1763,8 @@ impl AppState {
             self.core_inspection_dirty = true;
             self.fonts_dirty = true;
             self.doc_revision = self.doc_revision.wrapping_add(1);
+            self.page_visual_cache.clear();
+            self.multi_page_selection.clear();
             self.textures.clear();
             self.thumb_textures.clear();
             for p in 0..cnt {
@@ -1627,6 +1793,7 @@ impl AppState {
 
     pub fn bump_revision(&mut self) {
         self.doc_revision = self.doc_revision.wrapping_add(1);
+        self.page_visual_cache.clear();
         self.textures.clear();
         self.thumb_textures.clear();
         for p in 0..self.page_count() {
@@ -1651,6 +1818,7 @@ impl AppState {
     pub fn clear_transient_selection(&mut self) {
         self.selected_visual_object_index = None;
         self.selected_visual_objects.clear();
+        self.multi_page_selection.clear();
         self.selected_image_idx = None;
         self.selected_vector_idx = None;
         self.selected_text_idx = None;
@@ -1663,25 +1831,81 @@ impl AppState {
         self.lasso_points_screen.clear();
         self.shape_draw_start_pdf = None;
         self.shape_draw_curr_pdf = None;
+        self.box_region_drag_start_pt = None;
+        self.box_region_drag_curr_pt = None;
     }
 
     pub fn set_single_visual_selection(&mut self, obj_idx: Option<usize>) {
         self.selected_visual_objects.clear();
+        self.multi_page_selection.clear();
         self.selected_visual_object_index = obj_idx;
         if let Some(i) = obj_idx {
             self.selected_visual_objects.insert(i);
+            self.multi_page_selection
+                .entry(self.active_page)
+                .or_default()
+                .insert(i);
         }
+    }
+
+    pub fn select_on_page(&mut self, page_index: usize, obj_idx: usize) {
+        self.multi_page_selection
+            .entry(page_index)
+            .or_default()
+            .insert(obj_idx);
+        if page_index == self.active_page {
+            self.selected_visual_objects.insert(obj_idx);
+            self.selected_visual_object_index = Some(obj_idx);
+        }
+    }
+
+    pub fn total_selected_count(&self) -> usize {
+        let multi: usize = self.multi_page_selection.values().map(|s| s.len()).sum();
+        multi.max(self.active_selected_indices().len())
+    }
+
+    pub fn get_or_inspect_page_visual(&mut self, page_index: usize) -> Option<PageVisualLayout> {
+        if page_index == self.active_page && self.visual_layout.page_index == page_index {
+            self.page_visual_cache
+                .insert((self.doc_revision, page_index), self.visual_layout.clone());
+            return Some(self.visual_layout.clone());
+        }
+        let key = (self.doc_revision, page_index);
+        if let Some(cached) = self.page_visual_cache.get(&key) {
+            return Some(cached.clone());
+        }
+        let bytes = self.cached_pdf_bytes.as_ref()?;
+        let insp = self
+            .renderer
+            .inspect_page_visual_objects(bytes, page_index)
+            .ok()?;
+        if insp.width_pt > 0.0 && insp.height_pt > 0.0 {
+            self.rendered_page_dimensions
+                .insert(page_index, (insp.width_pt, insp.height_pt));
+        }
+        self.page_visual_cache.insert(key, insp.clone());
+        Some(insp)
     }
 
     pub fn toggle_visual_selection(&mut self, obj_idx: usize) {
         if self.selected_visual_objects.contains(&obj_idx) {
             self.selected_visual_objects.remove(&obj_idx);
+            if let Some(s) = self.multi_page_selection.get_mut(&self.active_page) {
+                s.remove(&obj_idx);
+                if s.is_empty() {
+                    self.multi_page_selection.remove(&self.active_page);
+                }
+            }
             if self.selected_visual_object_index == Some(obj_idx) {
                 self.selected_visual_object_index =
                     self.selected_visual_objects.iter().next_back().copied();
             }
         } else {
             self.selected_visual_objects.insert(obj_idx);
+            self.multi_page_selection
+                .entry(self.active_page)
+                .or_default()
+                .insert(obj_idx);
             self.selected_visual_object_index = Some(obj_idx);
         }
     }
@@ -2203,6 +2427,7 @@ impl AppState {
         self.doc_revision = self.doc_revision.wrapping_add(1);
         let active = self.active_page;
         self.page_revisions.insert(active, self.doc_revision);
+        self.page_visual_cache.clear();
         self.textures.clear();
         self.thumb_textures.retain(|&(_, p), _| p != active);
         self.print_state.preview_cache.clear();
@@ -2319,15 +2544,253 @@ impl AppState {
             ruler_unit: self.ruler_unit,
             monitor_physical_ppi: self.monitor_physical_ppi,
             show_guide_on_startup: self.show_guide_on_startup,
+            panel_open_targets: self.panel_open_targets.clone(),
+            disabled_mods: self.disabled_mods.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&prefs) {
             let _ = std::fs::write(prefs_path, json);
         }
     }
 
+    pub fn panel_default_target(&self, panel: PanelId) -> PanelOpenTarget {
+        self.panel_open_targets
+            .get(&panel)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn panel_effective_target(&self, panel: PanelId) -> PanelOpenTarget {
+        match self.panel_default_target(panel) {
+            PanelOpenTarget::DefaultDock => crate::layout::default_dock_target_for(panel),
+            other => other,
+        }
+    }
+
     pub fn focus_panel(&mut self, panel: PanelId) {
+        if panel == PanelId::Find && self.panel_default_target(PanelId::Find) == PanelOpenTarget::DefaultDock {
+            self.pending_layout_actions.push(LayoutAction::OpenFindWindow);
+            return;
+        }
+        let target = self.panel_default_target(panel);
         self.pending_layout_actions
-            .push(LayoutAction::FocusOrOpen(panel));
+            .push(LayoutAction::OpenWithTarget(panel, target));
+    }
+
+    pub fn rescan_mods(&mut self) {
+        let mods_dir = crate::theme::portable_root().join("mods");
+        self.mods = discover_mods(&mods_dir);
+        let enabled_mods: Vec<LoadedMod> = self
+            .mods
+            .iter()
+            .filter(|m| !self.disabled_mods.contains(&m.manifest.id))
+            .cloned()
+            .collect();
+        self.theme.refresh_available_themes(&enabled_mods);
+        for m in &enabled_mods {
+            self.shortcuts
+                .merge_mod_shortcuts(&m.manifest.shortcuts, &m.manifest.id);
+        }
+        self.log(format!(
+            "Loaded {} mod(s) ({} enabled) from {}",
+            self.mods.len(),
+            enabled_mods.len(),
+            mods_dir.display()
+        ));
+    }
+
+    pub fn collect_table_spans_for_page(&mut self, page_index: usize) -> Vec<TableCellSpan> {
+        let mut out = Vec::new();
+        if let Some(layout) = self.get_or_inspect_page_visual(page_index) {
+            for vo in layout.objects {
+                if vo.kind == VisualObjectKind::Text {
+                    if let Some(txt) = vo.text {
+                        if !txt.trim().is_empty() {
+                            out.push(TableCellSpan {
+                                page_index,
+                                text: txt,
+                                x_pt: vo.x_pt,
+                                y_pt: vo.y_pt,
+                                width_pt: vo.width_pt,
+                                height_pt: vo.height_pt,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            self.ensure_core_synced();
+            if let Some(doc) = self.handle.as_ref().and_then(|h| h.doc()) {
+                if let Ok(runs) = list_page_text_runs(doc, page_index) {
+                    for r in runs {
+                        if !r.text.trim().is_empty() {
+                            let est_w = (r.text.chars().count() as f64) * r.font_size * 0.52;
+                            let est_h = r.font_size.max(8.0);
+                            out.push(TableCellSpan {
+                                page_index,
+                                text: r.text,
+                                x_pt: r.x_pt,
+                                y_pt: r.y_pt,
+                                width_pt: r.est_width_pt.max(est_w),
+                                height_pt: est_h,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn collect_table_rules_for_page(&mut self, page_index: usize) -> Vec<TableRuleSegment> {
+        let mut rules = Vec::new();
+        self.ensure_core_synced();
+        if let Some(doc) = self.handle.as_ref().and_then(|h| h.doc()) {
+            if let Ok(vectors) = list_page_vectors(doc, page_index) {
+                rules.extend(extract_table_rules_from_vectors(&vectors));
+            }
+        }
+        // Also inspect PDFium paths (catches Form XObjects and stroked boxes not in top-level stream)
+        if let Some(layout) = self.get_or_inspect_page_visual(page_index) {
+            for vo in layout.objects {
+                if vo.kind != VisualObjectKind::Path {
+                    continue;
+                }
+                let w = vo.width_pt.abs();
+                let h = vo.height_pt.abs();
+                if h <= 3.5 && w >= 8.0 {
+                    let y = vo.y_pt + h * 0.5;
+                    rules.push(TableRuleSegment {
+                        x0: vo.x_pt,
+                        y0: y,
+                        x1: vo.x_pt + w,
+                        y1: y,
+                    });
+                } else if w <= 3.5 && h >= 6.0 {
+                    let x = vo.x_pt + w * 0.5;
+                    rules.push(TableRuleSegment {
+                        x0: x,
+                        y0: vo.y_pt,
+                        x1: x,
+                        y1: vo.y_pt + h,
+                    });
+                } else if vo.is_stroked && w >= 10.0 && h >= 8.0 {
+                    let x0 = vo.x_pt;
+                    let x1 = vo.x_pt + w;
+                    let y0 = vo.y_pt;
+                    let y1 = vo.y_pt + h;
+                    rules.push(TableRuleSegment { x0, y0: y1, x1, y1 });
+                    rules.push(TableRuleSegment { x0, y0, x1, y1: y0 });
+                    rules.push(TableRuleSegment { x0, y0, x1: x0, y1 });
+                    rules.push(TableRuleSegment { x0: x1, y0, x1, y1 });
+                }
+            }
+        }
+        rules
+    }
+
+    pub fn extract_tables_for_pages(
+        &mut self,
+        pages: &[usize],
+        region_filter: Option<[f64; 4]>,
+        explicit_region: bool,
+    ) -> usize {
+        let mut per_page = Vec::new();
+        for &pg in pages {
+            let spans = self.collect_table_spans_for_page(pg);
+            let rules = self.collect_table_rules_for_page(pg);
+            if !spans.is_empty() {
+                per_page.push((pg, spans, rules));
+            }
+        }
+        let mut found = extract_tables_from_runs_and_rules(
+            &per_page,
+            region_filter,
+            self.table_merge_multipage,
+            explicit_region,
+        );
+        let added = found.len();
+        let outline_count = found
+            .iter()
+            .filter(|t| t.detection_mode == TableDetectionMode::RuledOutline)
+            .count();
+        let merge_count: usize = found.iter().map(|t| t.merges.len()).sum();
+        for t in &mut found {
+            t.id = self.next_table_id;
+            self.next_table_id += 1;
+        }
+        if !found.is_empty() {
+            let first_new_idx = self.extracted_tables.len();
+            self.extracted_tables.extend(found);
+            self.active_table_idx = first_new_idx;
+            self.focus_panel(PanelId::Tables);
+            self.log(format!(
+                "Extracted {added} table(s) ({outline_count} outline-detected, {merge_count} merged cell(s))"
+            ));
+        } else {
+            self.log("No structured table rows detected in selection/page.");
+        }
+        added
+    }
+
+    pub fn extract_formulas_for_page(
+        &mut self,
+        page_index: usize,
+        region_filter: Option<[f64; 4]>,
+        explicit_region: bool,
+    ) -> usize {
+        let mut spans = Vec::new();
+        if let Some(layout) = self.get_or_inspect_page_visual(page_index) {
+            for vo in layout.objects {
+                if vo.kind == VisualObjectKind::Text {
+                    if let Some(txt) = vo.text {
+                        if !txt.trim().is_empty() {
+                            spans.push(FormulaSpan {
+                                text: txt,
+                                x_pt: vo.x_pt,
+                                y_pt: vo.y_pt,
+                                width_pt: vo.width_pt,
+                                height_pt: vo.height_pt,
+                                font_size_pt: vo.font_size_pt.map(|v| v as f64).unwrap_or(11.0),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if spans.is_empty() {
+            self.ensure_core_synced();
+            if let Some(doc) = self.handle.as_ref().and_then(|h| h.doc()) {
+                if let Ok(runs) = list_page_text_runs(doc, page_index) {
+                    for r in runs {
+                        spans.push(FormulaSpan {
+                            text: r.text,
+                            x_pt: r.x_pt,
+                            y_pt: r.y_pt,
+                            width_pt: r.est_width_pt.max(24.0),
+                            height_pt: r.font_size.max(8.0),
+                            font_size_pt: r.font_size.max(8.0),
+                        });
+                    }
+                }
+            }
+        }
+        let mut found = extract_formulas_from_spans(page_index, &spans, region_filter, explicit_region);
+        let added = found.len();
+        for f in &mut found {
+            f.id = self.next_formula_id;
+            self.next_formula_id += 1;
+        }
+        if !found.is_empty() {
+            let first_new_idx = self.extracted_formulas.len();
+            self.extracted_formulas.extend(found);
+            self.active_formula_idx = first_new_idx;
+            self.focus_panel(PanelId::Formulas);
+            self.log(format!("Extracted {added} formula(s)"));
+        } else {
+            self.log("No math formulas detected in selection/page.");
+        }
+        added
     }
 
     pub fn open_find_panel(&mut self) {
@@ -3001,5 +3464,21 @@ mod tests {
         let chars = crate::theme::extract_sfnt_codepoints(&synth.ttf_bytes, 0);
         assert!(chars.contains(&'A'));
         assert!(chars.contains(&'Z'));
+    }
+
+    #[test]
+    fn multi_page_selection_tracks_and_clears_across_pages() {
+        let mut st = AppState::new(None, None);
+        st.select_on_page(0, 2);
+        st.select_on_page(0, 5);
+        st.select_on_page(1, 1);
+        assert_eq!(st.total_selected_count(), 3);
+        assert!(st.selected_visual_objects.contains(&2));
+        assert!(st.selected_visual_objects.contains(&5));
+        assert_eq!(st.multi_page_selection.get(&1).map(|s| s.len()), Some(1));
+
+        st.clear_transient_selection();
+        assert_eq!(st.total_selected_count(), 0);
+        assert!(st.multi_page_selection.is_empty());
     }
 }

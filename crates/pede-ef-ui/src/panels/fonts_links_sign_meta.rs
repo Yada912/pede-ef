@@ -1,10 +1,13 @@
 use crate::canvas::copy_text_to_clipboard;
-use crate::icons::{draw_icon, IconKind};
+use crate::icons::{danger_icon_button, small_icon_button, IconKind};
 use crate::state::{format_byte_size, ActiveTool, AppState, ViewedFontRef};
 use crate::theme::{extract_sfnt_codepoints, to_color32};
+use crate::widgets::panel_section_card;
 use eframe::egui;
 use pede_ef_core::ops::export::save_document_to_bytes;
-use pede_ef_core::ops::fonts::{extract_font_binary, generate_font_set_package};
+use pede_ef_core::ops::fonts::{
+    extract_font_binary, extract_glyph_svg, generate_font_set_package, inspect_sfnt_metrics,
+};
 use pede_ef_core::ops::fs_props::{
     parse_local_datetime_to_unix, write_os_file_attributes, write_os_file_timestamps,
 };
@@ -17,15 +20,11 @@ use pede_ef_core::ops::sign::{
     add_signature, remove_digital_signature, update_signature_metadata,
     write_catalog_signature_perms, SignatureAppearance, SignatureOptions,
 };
+use pede_ef_core::ops::svg::{add_svg_to_page, SvgPlacement};
 use pede_ef_core::{atomic_write, PdfDocumentHandle};
 
 pub fn show_fonts_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let accent = to_color32(&state.theme.active.colors.accent);
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        draw_icon(ui.painter(), r, IconKind::Font, accent);
-        ui.heading("Font Viewer");
-    });
 
     if state.handle.is_some() {
         state.ensure_panel_inspection_synced(true);
@@ -173,284 +172,313 @@ pub fn show_fonts_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     let mut copy_char: Option<char> = None;
     let mut jump_page: Option<usize> = None;
+    let mut active_font_bytes: Option<Vec<u8>> = None;
 
     match sel_ref {
         ViewedFontRef::Document(idx) => {
             if let Some(f) = doc_fonts.get(idx) {
-                egui::Frame::NONE
-                    .stroke(egui::Stroke::new(1.0, accent.linear_multiply(0.5)))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(&f.clean_name);
-                            if !f.complete_languages.is_empty() {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(16, 185, 129),
-                                    format!("Full: {}", f.complete_languages.join(", ")),
-                                );
-                            }
-                        });
-                        ui.small(format!(
-                            "Base: {} | Subtype: {} | {} | {} glyphs ({:.0}% Latin)",
-                            f.base_font,
-                            f.subtype,
-                            if f.is_subset { "Subset" } else { "Full" },
-                            f.glyph_count,
-                            f.latin_coverage_pct,
-                        ));
-                        if let Some(ext) = f.extractable_format.as_deref() {
-                            if ui.small_button(format!("Extract Embedded Font (.{ext})...")).clicked() {
-                                if let Some(doc) = state.handle.as_ref().and_then(|h| h.doc()) {
-                                    match extract_font_binary(doc, f) {
-                                        Ok((bytes, out_ext)) => {
-                                            let default_name = format!(
-                                                "{}.{}",
-                                                f.clean_name
-                                                    .chars()
-                                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                                                    .collect::<String>(),
-                                                out_ext
-                                            );
-                                            if let Some(path) = rfd::FileDialog::new()
-                                                .add_filter("Font", &[out_ext, "ttf", "otf"])
-                                                .set_file_name(&default_name)
-                                                .save_file()
-                                            {
-                                                let _ = atomic_write(&path, &bytes);
-                                                state.log(format!("Extracted '{}' to {}", f.clean_name, path.display()));
-                                            }
-                                        }
-                                        Err(e) => state.log(format!("Extract font failed: {e}")),
-                                    }
-                                }
-                            }
-                        }
+                active_font_bytes = state.handle.as_ref().and_then(|h| h.doc()).and_then(|doc| {
+                    extract_font_binary(doc, f).ok().map(|(bytes, _)| bytes)
+                });
+                let base_fam = f
+                    .clean_name
+                    .split(['-', ','])
+                    .next()
+                    .unwrap_or(&f.clean_name)
+                    .to_ascii_lowercase();
+                let sibling_doc_variants: Vec<(usize, String)> = doc_fonts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, df)| {
+                        df.clean_name
+                            .split(['-', ','])
+                            .next()
+                            .unwrap_or(&df.clean_name)
+                            .to_ascii_lowercase()
+                            == base_fam
+                    })
+                    .map(|(di, df)| (di, df.clean_name.clone()))
+                    .collect();
 
-                        if !f.used_pages.is_empty() {
-                            ui.small("Used on document pages:");
-                            ui.horizontal_wrapped(|ui| {
-                                for &pg in &f.used_pages {
-                                    if ui.small_button(format!("Page {}", pg + 1)).clicked() {
-                                        jump_page = Some(pg);
-                                    }
-                                }
-                            });
+                panel_section_card(ui, &f.clean_name, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if f.is_bold {
+                            ui.small("[Bold]");
                         }
-
-                        // Specimen preview
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.small("Specimen:");
-                            ui.text_edit_singleline(&mut state.font_viewer_specimen);
-                        });
-                        if !f.sample_text.is_empty() {
-                            ui.monospace(format!("PDF sample: {}", f.sample_text));
-                        } else {
-                            ui.label(
-                                egui::RichText::new(&state.font_viewer_specimen)
-                                    .size(state.font_viewer_size.clamp(12.0, 32.0)),
+                        if f.is_italic {
+                            ui.small("[Italic]");
+                        }
+                        if f.is_monospace {
+                            ui.small("[Mono]");
+                        }
+                        if f.is_serif {
+                            ui.small("[Serif]");
+                        }
+                        if !f.complete_languages.is_empty() {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(16, 185, 129),
+                                format!("Full: {}", f.complete_languages.join(", ")),
                             );
                         }
-
-                        // Available Glyphs
-                        let cache_key = format!(
-                            "doc:{}:{}",
-                            idx,
-                            f.embedded_stream_id.map(|id| id.0).unwrap_or(0)
-                        );
-                        if state.font_viewer_cached_key != cache_key {
-                            let mut chars = f.available_chars.clone();
-                            if chars.is_empty()
-                                && f.embedded_stream_id.is_some()
-                                && let Some(doc) = state.handle.as_ref().and_then(|h| h.doc())
-                                && let Ok((bytes, _)) = extract_font_binary(doc, f)
-                            {
-                                chars = extract_sfnt_codepoints(&bytes, 0);
-                            }
-                            state.font_viewer_cached_glyphs = chars;
-                            state.font_viewer_cached_key = cache_key;
-                        }
-                        if let Some(ch) = show_glyph_char_grid(ui, &state.font_viewer_cached_glyphs, accent) {
-                            copy_char = Some(ch);
-                        }
                     });
+                    ui.small(format!(
+                        "Base: {} | Subtype: {} | {} | {} glyphs ({:.0}% Latin)",
+                        f.base_font,
+                        f.subtype,
+                        if f.is_subset { "Subset" } else { "Full" },
+                        f.glyph_count,
+                        f.latin_coverage_pct,
+                    ));
+                    if sibling_doc_variants.len() > 1 {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small("Document Styles:");
+                            for (di, dname) in &sibling_doc_variants {
+                                if ui.selectable_label(*di == idx, dname).clicked() {
+                                    state.font_viewer_selected = Some(ViewedFontRef::Document(*di));
+                                }
+                            }
+                        });
+                    }
+                    if let Some(ext) = f.extractable_format.as_deref()
+                        && let Some(bytes) = active_font_bytes.as_ref()
+                    {
+                        if ui.small_button(format!("Extract Embedded Font (.{ext})...")).clicked() {
+                            let default_name = format!(
+                                "{}.{}",
+                                f.clean_name
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                    .collect::<String>(),
+                                ext
+                            );
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Font", &[ext, "ttf", "otf"])
+                                .set_file_name(&default_name)
+                                .save_file()
+                            {
+                                let _ = atomic_write(&path, bytes);
+                                state.log(format!("Extracted '{}' to {}", f.clean_name, path.display()));
+                            }
+                        }
+                    }
+
+                    if !f.used_pages.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small("Used on pages:");
+                            for &pg in &f.used_pages {
+                                if ui.small_button(format!("Page {}", pg + 1)).clicked() {
+                                    jump_page = Some(pg);
+                                }
+                            }
+                        });
+                    }
+
+                    let cache_key = format!(
+                        "doc:{}:{}",
+                        idx,
+                        f.embedded_stream_id.map(|id| id.0).unwrap_or(0)
+                    );
+                    if state.font_viewer_cached_key != cache_key {
+                        let mut chars = f.available_chars.clone();
+                        if chars.is_empty()
+                            && let Some(bytes) = active_font_bytes.as_ref()
+                        {
+                            chars = extract_sfnt_codepoints(bytes, 0);
+                        }
+                        state.font_viewer_cached_glyphs = chars;
+                        state.font_viewer_cached_key = cache_key;
+                    }
+
+                    show_font_specimen_waterfall(ui, state, f.sample_text.as_str(), active_font_bytes.as_deref());
+                    if let Some(ch) = show_glyph_char_grid(
+                        ui,
+                        state,
+                        &state.font_viewer_cached_glyphs.clone(),
+                        active_font_bytes.as_deref(),
+                        accent,
+                    ) {
+                        copy_char = Some(ch);
+                    }
+                });
             }
         }
         ViewedFontRef::GeneratedVector(id) => {
-            if let Some(gf) = gen_fonts.iter().find(|g| g.id == id) {
-                egui::Frame::NONE
-                    .stroke(egui::Stroke::new(1.0, accent.linear_multiply(0.5)))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.strong(&gf.name);
-                        ui.small(if gf.from_vectors {
-                            format!("Synthesized from PDF Vector Paths | {} glyphs | {} bytes", gf.chars.len(), gf.ttf_bytes.len())
-                        } else {
-                            format!("Synthesized from OCR Scan Contours | {} glyphs | {} bytes", gf.chars.len(), gf.ttf_bytes.len())
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.small_button(format!("Source: Page {}", gf.source_page + 1)).clicked() {
-                                jump_page = Some(gf.source_page);
+            if let Some(gf) = gen_fonts.iter().find(|g| g.id == id).cloned() {
+                active_font_bytes = Some(gf.ttf_bytes.clone());
+                panel_section_card(ui, &gf.name, |ui| {
+                    ui.small(if gf.from_vectors {
+                        format!(
+                            "Synthesized from PDF Vector Paths | {} glyphs | {} bytes",
+                            gf.chars.len(),
+                            gf.ttf_bytes.len()
+                        )
+                    } else {
+                        format!(
+                            "Synthesized from OCR Scan Contours | {} glyphs | {} bytes",
+                            gf.chars.len(),
+                            gf.ttf_bytes.len()
+                        )
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(format!("Source: Page {}", gf.source_page + 1)).clicked() {
+                            jump_page = Some(gf.source_page);
+                        }
+                        if ui.small_button("Save .ttf...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_file_name(&format!("{}.ttf", gf.name))
+                                .add_filter("TrueType Font", &["ttf"])
+                                .save_file()
+                            {
+                                let _ = atomic_write(&path, &gf.ttf_bytes);
+                                state.log(format!("Saved '{}' to {}", gf.name, path.display()));
                             }
-                            if ui.small_button("Save .ttf...").clicked() {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_file_name(&format!("{}.ttf", gf.name))
-                                    .add_filter("TrueType Font", &["ttf"])
-                                    .save_file()
-                                {
-                                    let _ = atomic_write(&path, &gf.ttf_bytes);
-                                    state.log(format!("Saved '{}' to {}", gf.name, path.display()));
-                                }
-                            }
-                        });
-                        ui.separator();
-                        if let Some(ch) = show_glyph_char_grid(ui, &gf.chars, accent) {
-                            copy_char = Some(ch);
                         }
                     });
+                    show_font_specimen_waterfall(ui, state, "", Some(&gf.ttf_bytes));
+                    if let Some(ch) = show_glyph_char_grid(ui, state, &gf.chars, Some(&gf.ttf_bytes), accent) {
+                        copy_char = Some(ch);
+                    }
+                });
             }
         }
         ViewedFontRef::ScannedAtlas(id) => {
             if let Some(atlas) = atlases.iter().find(|a| a.id == id) {
-                egui::Frame::NONE
-                    .stroke(egui::Stroke::new(1.0, accent.linear_multiply(0.5)))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.strong(&atlas.name);
-                        ui.small(format!(
-                            "Cropped Background-Removed Glyph Atlas | {} sprites | {} DPI",
-                            atlas.glyphs.len(),
-                            atlas.dpi
-                        ));
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.small_button(format!("Source: Page {}", atlas.source_page + 1)).clicked() {
-                                jump_page = Some(atlas.source_page);
-                            }
-                            let matching_fields = state.atlas_fields.iter().filter(|f| f.atlas_id == atlas.id).count();
-                            ui.small(format!("{matching_fields} editable field(s) mapped"));
-                        });
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.small("Specimen:");
-                            ui.text_edit_singleline(&mut state.font_viewer_specimen);
-                        });
-                        // Ensure sprite textures exist for previewing cropped characters
-                        for g in atlas.glyphs.values() {
-                            state
-                                .font_viewer_atlas_textures
-                                .entry((atlas.id, g.ch))
-                                .or_insert_with(|| {
-                                    let img = egui::ColorImage::from_rgba_unmultiplied(
-                                        [g.width as usize, g.height as usize],
-                                        &g.rgba,
-                                    );
-                                    ui.ctx().load_texture(
-                                        format!("atlas_{}_{:x}", atlas.id, g.ch as u32),
-                                        img,
-                                        egui::TextureOptions::LINEAR,
-                                    )
-                                });
+                panel_section_card(ui, &atlas.name, |ui| {
+                    ui.small(format!(
+                        "Cropped Background-Removed Glyph Atlas | {} sprites | {} DPI",
+                        atlas.glyphs.len(),
+                        atlas.dpi
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(format!("Source: Page {}", atlas.source_page + 1)).clicked() {
+                            jump_page = Some(atlas.source_page);
                         }
-                        // Live specimen strip rendered directly from cropped sprites
-                        let preview_h = state.font_viewer_size.clamp(14.0, 42.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for ch in state.font_viewer_specimen.chars().take(48) {
-                                if ch.is_whitespace() {
-                                    ui.add_space(preview_h * 0.35);
-                                } else if let Some(tex) = state.font_viewer_atlas_textures.get(&(atlas.id, ch)) {
-                                    let sz = tex.resolution_vec2();
-                                    let w = (sz.x / sz.y.max(1.0)) * preview_h;
-                                    ui.image((tex.id(), egui::vec2(w.max(4.0), preview_h)));
-                                } else {
-                                    ui.small(ch.to_string());
-                                }
-                            }
-                        });
-                        ui.separator();
-                        ui.strong(format!("Cropped Glyph Sprites ({})", atlas.glyphs.len()));
-                        ui.horizontal_wrapped(|ui| {
-                            for g in atlas.glyphs.values() {
-                                if let Some(tex) = state.font_viewer_atlas_textures.get(&(atlas.id, g.ch)) {
-                                    let sz = tex.resolution_vec2();
-                                    let scale = (26.0 / sz.y.max(1.0)).min(26.0 / sz.x.max(1.0));
-                                    let resp = ui.vertical(|ui| {
-                                        let ir = ui.add(
-                                            egui::Image::new((tex.id(), sz * scale))
-                                                .sense(egui::Sense::click()),
-                                        );
-                                        ui.small(format!("{}", g.ch));
-                                        ir
-                                    });
-                                    if resp.inner.clicked() {
-                                        copy_char = Some(g.ch);
-                                    }
-                                }
-                            }
-                        });
+                        let matching_fields =
+                            state.atlas_fields.iter().filter(|f| f.atlas_id == atlas.id).count();
+                        ui.small(format!("{matching_fields} editable field(s) mapped"));
                     });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.small("Specimen:");
+                        ui.text_edit_singleline(&mut state.font_viewer_specimen);
+                    });
+                    for g in atlas.glyphs.values() {
+                        state
+                            .font_viewer_atlas_textures
+                            .entry((atlas.id, g.ch))
+                            .or_insert_with(|| {
+                                let img = egui::ColorImage::from_rgba_unmultiplied(
+                                    [g.width as usize, g.height as usize],
+                                    &g.rgba,
+                                );
+                                ui.ctx().load_texture(
+                                    format!("atlas_{}_{:x}", atlas.id, g.ch as u32),
+                                    img,
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
+                    }
+                    let preview_h = state.font_viewer_size.clamp(14.0, 42.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for ch in state.font_viewer_specimen.chars().take(48) {
+                            if ch.is_whitespace() {
+                                ui.add_space(preview_h * 0.35);
+                            } else if let Some(tex) = state.font_viewer_atlas_textures.get(&(atlas.id, ch)) {
+                                let sz = tex.resolution_vec2();
+                                let w = (sz.x / sz.y.max(1.0)) * preview_h;
+                                ui.image((tex.id(), egui::vec2(w.max(4.0), preview_h)));
+                            } else {
+                                ui.small(ch.to_string());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.strong(format!("Cropped Glyph Sprites ({})", atlas.glyphs.len()));
+                    ui.horizontal_wrapped(|ui| {
+                        for g in atlas.glyphs.values() {
+                            if let Some(tex) = state.font_viewer_atlas_textures.get(&(atlas.id, g.ch)) {
+                                let sz = tex.resolution_vec2();
+                                let scale = (26.0 / sz.y.max(1.0)).min(26.0 / sz.x.max(1.0));
+                                let resp = ui.vertical(|ui| {
+                                    let ir = ui.add(
+                                        egui::Image::new((tex.id(), sz * scale))
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    ui.small(format!("{}", g.ch));
+                                    ir
+                                });
+                                if resp.inner.clicked() {
+                                    copy_char = Some(g.ch);
+                                }
+                            }
+                        }
+                    });
+                });
             }
         }
         ViewedFontRef::System { family, style_idx } => {
             if let Some(styles) = state.theme.system_font_styles.get(&family).cloned() {
                 let idx = style_idx.min(styles.len().saturating_sub(1));
                 let cur = &styles[idx];
-                egui::Frame::NONE
-                    .stroke(egui::Stroke::new(1.0, accent.linear_multiply(0.5)))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.strong(format!("{family} — {}", cur.style_label));
-                        ui.small(format!(
-                            "Weight: {} | {}{}",
-                            cur.weight,
-                            if cur.italic { "Italic" } else { "Upright" },
-                            if cur.monospace { " | Monospace" } else { "" }
-                        ));
-                        // Expandable style/variant switcher
-                        ui.horizontal_wrapped(|ui| {
-                            ui.small("Variants:");
-                            for (si, st) in styles.iter().enumerate() {
-                                if ui.selectable_label(si == idx, &st.style_label).clicked() {
-                                    state.font_viewer_selected = Some(ViewedFontRef::System {
-                                        family: family.clone(),
-                                        style_idx: si,
-                                    });
-                                }
+                active_font_bytes = state.theme.load_face_bytes(cur.face_id);
+                panel_section_card(ui, &format!("{family} — {}", cur.style_label), |ui| {
+                    ui.small(format!(
+                        "Weight: {} | {}{}",
+                        cur.weight,
+                        if cur.italic { "Italic" } else { "Upright" },
+                        if cur.monospace { " | Monospace" } else { "" }
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small("Styles & Variants:");
+                        for (si, st) in styles.iter().enumerate() {
+                            if ui.selectable_label(si == idx, &st.style_label).clicked() {
+                                state.font_viewer_selected = Some(ViewedFontRef::System {
+                                    family: family.clone(),
+                                    style_idx: si,
+                                });
                             }
-                        });
-                        if ui.small_button("Export System Font File...").clicked()
-                            && let Some(bytes) = state.theme.load_face_bytes(cur.face_id)
-                        {
-                            let fname = format!("{}-{}.ttf", family.replace(' ', ""), cur.style_label.replace(' ', ""));
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_file_name(&fname)
-                                .add_filter("Font", &["ttf", "otf"])
-                                .save_file()
-                            {
-                                let _ = atomic_write(&path, &bytes);
-                                state.log(format!("Exported {fname} to {}", path.display()));
-                            }
-                        }
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.small("Specimen:");
-                            ui.text_edit_singleline(&mut state.font_viewer_specimen);
-                        });
-                        let cache_key = format!("sys:{family}:{}:{idx}", cur.weight);
-                        if state.font_viewer_cached_key != cache_key {
-                            state.font_viewer_cached_glyphs = state.theme.face_codepoints(cur.face_id);
-                            state.font_viewer_cached_key = cache_key;
-                        }
-                        if let Some(ch) = show_glyph_char_grid(ui, &state.font_viewer_cached_glyphs, accent) {
-                            copy_char = Some(ch);
                         }
                     });
+                    if ui.small_button("Export System Font File...").clicked()
+                        && let Some(bytes) = active_font_bytes.as_ref()
+                    {
+                        let fname = format!(
+                            "{}-{}.ttf",
+                            family.replace(' ', ""),
+                            cur.style_label.replace(' ', "")
+                        );
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(&fname)
+                            .add_filter("Font", &["ttf", "otf"])
+                            .save_file()
+                        {
+                            let _ = atomic_write(&path, bytes);
+                            state.log(format!("Exported {fname} to {}", path.display()));
+                        }
+                    }
+
+                    let cache_key = format!("sys:{family}:{}:{idx}", cur.weight);
+                    if state.font_viewer_cached_key != cache_key {
+                        state.font_viewer_cached_glyphs = state.theme.face_codepoints(cur.face_id);
+                        state.font_viewer_cached_key = cache_key;
+                    }
+                    show_font_specimen_waterfall(ui, state, "", active_font_bytes.as_deref());
+                    let chars_snap = state.font_viewer_cached_glyphs.clone();
+                    if let Some(ch) = show_glyph_char_grid(
+                        ui,
+                        state,
+                        &chars_snap,
+                        active_font_bytes.as_deref(),
+                        accent,
+                    ) {
+                        copy_char = Some(ch);
+                    }
+                });
             }
         }
     }
+
+    let _ = active_font_bytes;
 
     if let Some(pg) = jump_page {
         state.set_active_page(pg);
@@ -462,13 +490,124 @@ pub fn show_fonts_panel(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-fn show_glyph_char_grid(ui: &mut egui::Ui, chars: &[char], accent: egui::Color32) -> Option<char> {
+fn show_font_specimen_waterfall(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    pdf_sample: &str,
+    font_bytes: Option<&[u8]>,
+) {
+    ui.separator();
+    if let Some(bytes) = font_bytes
+        && let Some(m) = inspect_sfnt_metrics(bytes)
+    {
+        ui.small(format!(
+            "SFNT Metrics · UPM {} · Asc {} · Desc {} · Gap {} · {} glyphs · {}{}",
+            m.units_per_em,
+            m.ascender,
+            m.descender,
+            m.line_gap,
+            m.glyph_count,
+            if m.is_bold { "Bold " } else { "" },
+            if m.is_italic { "Italic" } else { "Regular" },
+        ));
+    }
+    ui.horizontal(|ui| {
+        ui.small("Specimen:");
+        ui.text_edit_singleline(&mut state.font_viewer_specimen);
+        ui.add(egui::Slider::new(&mut state.font_viewer_size, 11.0..=38.0).suffix("pt"));
+    });
+    if !pdf_sample.is_empty() {
+        ui.monospace(format!("PDF sample: {pdf_sample}"));
+    }
+    let text = if state.font_viewer_specimen.trim().is_empty() {
+        "AaBbCcDdEeFfGg 0123456789 !?&%"
+    } else {
+        state.font_viewer_specimen.as_str()
+    };
+    let sample_short: String = text.chars().take(48).collect();
+    for sz in [11.0_f32, 15.0, 20.0, state.font_viewer_size.clamp(12.0, 38.0)] {
+        ui.horizontal(|ui| {
+            ui.small(format!("{sz:.0}pt"));
+            ui.label(egui::RichText::new(&sample_short).size(sz));
+        });
+    }
+}
+
+fn show_glyph_char_grid(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    chars: &[char],
+    font_bytes: Option<&[u8]>,
+    accent: egui::Color32,
+) -> Option<char> {
     if chars.is_empty() {
         ui.weak("No embedded cmap glyphs available to display.");
         return None;
     }
+
+    let sel_id = ui.scope_id().with("font_viewer_selected_glyph_char");
+    let mut selected_ch: Option<char> = ui.data_mut(|d| d.get_temp::<char>(sel_id));
+    if selected_ch.is_none() {
+        selected_ch = chars.iter().copied().find(|c| !c.is_whitespace()).or_else(|| chars.first().copied());
+    }
+
+    // Selected glyph inspector card with direct SVG copy, save, and PDF insertion!
+    if let Some(ch) = selected_ch {
+        ui.separator();
+        let glyph_svg = font_bytes.and_then(|b| extract_glyph_svg(b, ch));
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Selected Glyph '{}' (U+{:04X})", ch, ch as u32));
+            if let Some(ref gs) = glyph_svg {
+                ui.small(format!("GID #{} · Adv {}/{}", gs.glyph_id, gs.advance_width, gs.units_per_em));
+                if small_icon_button(ui, IconKind::Copy, "Copy SVG", false, accent, "Copy glyph as clean vector <svg>").clicked() {
+                    copy_text_to_clipboard(state, &gs.svg, &format!("glyph '{}' SVG", ch));
+                }
+                if ui.small_button("Copy Path d").on_hover_text("Copy raw SVG <path d=\"...\"> data").clicked() {
+                    copy_text_to_clipboard(state, &gs.path_d, &format!("glyph '{}' SVG path", ch));
+                }
+                if ui.small_button("Save .svg...").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("SVG", &["svg"])
+                        .set_file_name(format!("glyph_U+{:04X}.svg", ch as u32))
+                        .save_file()
+                    {
+                        let _ = std::fs::write(&path, &gs.svg);
+                        state.log(format!("Saved glyph SVG to {}", path.display()));
+                    }
+                }
+                if state.handle.is_some() && ui.small_button("Insert SVG on Page").clicked() {
+                    let before = state.snapshot_before_mutation();
+                    let page = state.active_page;
+                    let colored_svg = gs.svg.replace("fill=\"currentColor\"", "fill=\"#111827\"");
+                    if let Some(doc) = state.handle.as_mut().and_then(|h| h.doc_mut()) {
+                        match add_svg_to_page(
+                            doc,
+                            page,
+                            &colored_svg,
+                            SvgPlacement {
+                                x_pt: 96.0,
+                                y_pt: 520.0,
+                                width_pt: Some(72.0),
+                                height_pt: Some(72.0),
+                            },
+                        ) {
+                            Ok((w, h)) => state.commit_mutation(format!("Inserted glyph '{}' SVG ({w:.0}x{h:.0}pt)", ch), before),
+                            Err(e) => state.log(format!("Insert glyph SVG failed: {e}")),
+                        }
+                    }
+                }
+            } else {
+                ui.small("(Glyph outline SVG requires extractable SFNT font bytes)");
+            }
+        });
+    }
+
     let mut clicked = None;
-    ui.strong(format!("Glyph Map ({} characters shown)", chars.len().min(320)));
+    let mut svg_copy_ch: Option<char> = None;
+    let mut path_copy_ch: Option<char> = None;
+
+    ui.separator();
+    ui.strong(format!("Glyph Map ({} shown · right-click any glyph for SVG actions)", chars.len().min(320)));
     ui.horizontal_wrapped(|ui| {
         for &ch in chars.iter().take(320) {
             let txt = if ch == ' ' {
@@ -476,22 +615,59 @@ fn show_glyph_char_grid(ui: &mut egui::Ui, chars: &[char], accent: egui::Color32
             } else {
                 ch.to_string()
             };
+            let is_sel = selected_ch == Some(ch);
             let resp = ui
-                .add_sized([28.0, 28.0], egui::Button::new(egui::RichText::new(txt).size(14.0)))
-                .on_hover_text(format!("'{}'  U+{:04X} (click to copy)", ch, ch as u32));
+                .add_sized(
+                    [28.0, 28.0],
+                    egui::Button::new(egui::RichText::new(txt).size(14.0)).selected(is_sel),
+                )
+                .on_hover_text(format!("'{}' U+{:04X} (click to inspect/copy · right-click for SVG)", ch, ch as u32));
             if resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(sel_id, ch));
                 clicked = Some(ch);
             }
-            if resp.hovered() {
+            resp.context_menu(|ui| {
+                ui.small(format!("Glyph '{}' (U+{:04X})", ch, ch as u32));
+                if ui.button("Copy Character").clicked() {
+                    clicked = Some(ch);
+                    ui.close();
+                }
+                if font_bytes.is_some() {
+                    if ui.button("Copy Glyph as SVG").clicked() {
+                        svg_copy_ch = Some(ch);
+                        ui.close();
+                    }
+                    if ui.button("Copy SVG Path d").clicked() {
+                        path_copy_ch = Some(ch);
+                        ui.close();
+                    }
+                }
+            });
+            if resp.hovered() || is_sel {
                 ui.painter().rect_stroke(
                     resp.rect,
                     2.0,
-                    egui::Stroke::new(1.0, accent),
+                    egui::Stroke::new(if is_sel { 1.5 } else { 1.0 }, accent),
                     egui::StrokeKind::Inside,
                 );
             }
         }
     });
+
+    if let Some(ch) = svg_copy_ch
+        && let Some(bytes) = font_bytes
+        && let Some(gs) = extract_glyph_svg(bytes, ch)
+    {
+        copy_text_to_clipboard(state, &gs.svg, &format!("glyph '{}' SVG", ch));
+    }
+    if let Some(ch) = path_copy_ch
+        && let Some(bytes) = font_bytes
+        && let Some(gs) = extract_glyph_svg(bytes, ch)
+    {
+        copy_text_to_clipboard(state, &gs.path_d, &format!("glyph '{}' SVG path", ch));
+    }
+
+    let _ = danger_icon_button;
     clicked
 }
 

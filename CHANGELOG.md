@@ -2,6 +2,31 @@
 
 All notable changes to **pede-ef** are documented here.
 
+## [v0.4.0] - 2026-12-18
+
+### Highlights
+- **Outline-Aware & Merged-Cell Spreadsheet / Table Extractor (`PanelId::Tables`)**:
+  - Detects tables directly from PDF vector cell outlines and thin filled dividers (`TableDetectionMode::RuledOutline`), reconstructing rectangular `rowspan`/`colspan` merged cells as well as booktabs horizontal-rule tables (`tables.rs`).
+  - Falls back cleanly on borderless tables (`TableDetectionMode::LayoutHeuristic`) using word-space grouping, whitespace-valley column gutters, left/right/center alignment, wrapped-line folding, and spanning header colspan inference.
+  - Supports **Box Extract Table**, Active Page, Multi-Page Range stitching (skipping continuation headers + remapping merges), separate editable spreadsheet tabs, and export/copy to OOXML `.xlsx` (with `<mergeCells>`), CSV, TSV, Markdown, HTML (`rowspan`/`colspan`), and JSON.
+- **Math Formula Extractor & Editor (`PanelId::Formulas`)**:
+  - Reconstructs fractions, superscripts, subscripts, integrals, radicals, and Greek/math symbols into editable LaTeX with live rendered preview, quick-insert symbol palettes, 7 export formats (`LaTeX`, `MathML`, `Unicode`, `AsciiMath`, `Typst`, `PlainText`, `SVG`), and direct PDF page SVG insertion (`formulas.rs`).
+- **Dedicated Pop-Out QR & Barcode Studio (`PanelId::Codes`)**:
+  - Pops out into its own window by default (`PanelOpenTarget::PopOutWindow`); supports **Box Scan Region** (`Tools -> Scan & Find -> QR / Barcode`), high-DPI selection/page scanning, structured payload templates (`Plain/URL`, `Wi-Fi`, `vCard`, `Email`, `SMS`, `Geo`), error correction (`L/M/Q/H`), transparency/colors, PNG/SVG preview & export, **Add to Active Page**, and all **14 `rxing` encoder formats**.
+- **Unified Panel Chrome, `View / Panels` Placement & Live Screen Previews**:
+  - Standardized panel cards, toolbars, empty states, and hover/danger highlights on Close & Trash buttons (`widgets.rs`, `icons.rs`).
+  - Overhauled **View / Panels** with 1-click placement buttons (`L`, `R`, `T`, `B`, `C`, `Win`) backed by `display_prefs.json` plus live hover overlays showing active panels, background tabs, floating windows, and predicted placement rectangles for closed panels (`app.rs`, `layout.rs`).
+- **Multi-Page Rendering, Cross-Page Selection & Font Viewer Upgrades**:
+  - Sibling pages in multi-page layouts now queue crisp full-zoom tiles alongside thumbnails; Box & Lasso Select span seamlessly across multiple visible pages (`multi_page_selection`), and `Backspace` deletes selected objects alongside `Delete`.
+  - Expanded **Font Viewer** (`fonts.rs` `ttf-parser` + `fonts_links_sign_meta.rs`) with style/variant switching, SFNT metrics, multi-size specimen waterfalls, and right-click glyph context menu to copy/save/insert glyph SVG paths.
+- **Full Theme Styling, Drop-In Mods & Keyboard Shortcuts Panel (`PanelId::Shortcuts`)**:
+  - Added full theme opacity sliders (`ThemeOpacity`) and per-panel/canvas/global image backgrounds (`ThemeBackgrounds` with `Cover`/`Contain`/`Tile`/`Stretch` + scrim) configurable in **Preferences**.
+  - Added folder (`mods/<id>/mod.json`) and single-file (`mods/*.json`) drop-in mod auto-discovery with bundled [`midnight-glass`](mods/midnight-glass/mod.json) and [`quick-workflows`](mods/quick-workflows/mod.json) mods, shortcut hooks (`ModShortcutHook`), multi-step pipelines (`ModActionPipeline`), and live `Rescan Mods` toggles.
+  - Added searchable **Keyboard Shortcuts** panel (`shortcuts.rs`) with live key-chord capture, conflict detection, custom command/mod bindings, and `shortcuts.json` persistence.
+- **Persistent Knowledge Graph (`graphify-out/`) & License Update**:
+  - Added a persistent AST + documentation knowledge graph under `graphify-out/` (`graph.json`, `GRAPH_REPORT.md`, `graph.html`, `wiki/index.md`) to accelerate contributor & AI agent onboarding.
+  - Relicensed under the **PolyForm Noncommercial License 1.0.0** ([LICENSE](LICENSE) / [NOTICE](NOTICE)) — open-source/public source, free for personal/educational/research/non-commercial use and open to community contributions, with commercial use prohibited without separate permission.
+
 ## [v0.3.0] - 2026-12-15
 
 ### Highlights

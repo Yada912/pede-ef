@@ -18,6 +18,7 @@ use pede_ef_render::{
     AlignEdge, ImageExtractMode, LayerOrderOp, ObjectStyleUpdate, ObjectTransform, OcrMode,
     ShapeKind, ShapeSpec, TileCacheKey, VisualObjectKind, VisualPageObject,
 };
+use std::collections::BTreeSet;
 
 pub fn apply_layer_order_action(state: &mut AppState, op: LayerOrderOp, label: &str) {
     let indices = state.active_selected_indices();
@@ -40,42 +41,112 @@ pub fn apply_layer_order_action(state: &mut AppState, op: LayerOrderOp, label: &
     }
 }
 
+fn page_pdf_to_screen(
+    page_rect: egui::Rect,
+    ph_pt: f64,
+    px_per_pt: f64,
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+) -> egui::Rect {
+    let x0 = page_rect.min.x + (bx * px_per_pt) as f32;
+    let x1 = page_rect.min.x + ((bx + bw) * px_per_pt) as f32;
+    let y0 = page_rect.min.y + ((ph_pt - (by + bh)) * px_per_pt) as f32;
+    let y1 = page_rect.min.y + ((ph_pt - by) * px_per_pt) as f32;
+    egui::Rect::from_min_max(
+        egui::pos2(x0.min(x1), y0.min(y1)),
+        egui::pos2(x0.max(x1), y0.max(y1)),
+    )
+}
+
+fn page_screen_to_pdf(
+    page_rect: egui::Rect,
+    ph_pt: f64,
+    px_per_pt: f64,
+    pos: egui::Pos2,
+) -> (f64, f64) {
+    let pdf_x = ((pos.x - page_rect.min.x) as f64) / px_per_pt;
+    let pdf_y = ph_pt - (((pos.y - page_rect.min.y) as f64) / px_per_pt);
+    (pdf_x, pdf_y)
+}
+
 pub fn apply_object_transform(state: &mut AppState, transform: ObjectTransform, label: &str) {
-    let indices = state.active_selected_indices();
-    if indices.is_empty() {
-        return;
+    let mut batches: Vec<(usize, Vec<usize>)> = state
+        .multi_page_selection
+        .iter()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(&p, s)| (p, s.iter().copied().collect()))
+        .collect();
+    if batches.is_empty() {
+        let indices = state.active_selected_indices();
+        if indices.is_empty() {
+            return;
+        }
+        batches.push((state.active_page, indices));
     }
-    let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
+    let Some(mut cur_bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
         return;
     };
-    match state
-        .renderer
-        .transform_page_objects(&bytes, state.active_page, &indices, transform.clone())
-    {
-        Ok(new_bytes) => {
-            if matches!(transform, ObjectTransform::Delete) {
-                state.clear_transient_selection();
+    let mut succeeded = 0usize;
+    let mut last_err = None;
+    for (pg, indices) in batches {
+        match state
+            .renderer
+            .transform_page_objects(&cur_bytes, pg, &indices, transform.clone())
+        {
+            Ok(nb) => {
+                cur_bytes = nb;
+                succeeded += 1;
             }
-            state.apply_pdfium_mutation(label, new_bytes);
+            Err(e) => last_err = Some(e),
         }
-        Err(e) => state.log(format!("Transform failed ({label}): {e}")),
+    }
+    if succeeded > 0 {
+        if matches!(transform, ObjectTransform::Delete) {
+            state.clear_transient_selection();
+        }
+        state.apply_pdfium_mutation(label, cur_bytes);
+    } else if let Some(e) = last_err {
+        state.log(format!("Transform failed ({label}): {e}"));
     }
 }
 
 pub fn apply_style_to_selection(state: &mut AppState, style: &ObjectStyleUpdate, label: &str) {
-    let indices = state.active_selected_indices();
-    if indices.is_empty() {
-        return;
+    let mut batches: Vec<(usize, Vec<usize>)> = state
+        .multi_page_selection
+        .iter()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(&p, s)| (p, s.iter().copied().collect()))
+        .collect();
+    if batches.is_empty() {
+        let indices = state.active_selected_indices();
+        if indices.is_empty() {
+            return;
+        }
+        batches.push((state.active_page, indices));
     }
-    let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
+    let Some(mut cur_bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) else {
         return;
     };
-    match state
-        .renderer
-        .set_objects_style(&bytes, state.active_page, &indices, style)
-    {
-        Ok(new_bytes) => state.apply_pdfium_mutation(label, new_bytes),
-        Err(e) => state.log(format!("Style update failed: {e}")),
+    let mut succeeded = 0usize;
+    let mut last_err = None;
+    for (pg, indices) in batches {
+        match state
+            .renderer
+            .set_objects_style(&cur_bytes, pg, &indices, style)
+        {
+            Ok(nb) => {
+                cur_bytes = nb;
+                succeeded += 1;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if succeeded > 0 {
+        state.apply_pdfium_mutation(label, cur_bytes);
+    } else if let Some(e) = last_err {
+        state.log(format!("Style update failed: {e}"));
     }
 }
 
@@ -1116,7 +1187,7 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
         }
 
         let painter = ui.painter_at(avail);
-        let mut extra_page_hit_rects: Vec<(usize, egui::Rect)> = Vec::new();
+        let mut extra_page_hit_rects: Vec<(usize, egui::Rect, f64, f64)> = Vec::new();
         if state.doc_layout_mode != PageLayoutMode::Single {
             extra_page_hit_rects = paint_layout_sibling_pages(
                 state,
@@ -1317,6 +1388,47 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
             }
         }
 
+        // Cross-page selection outlines on visible sibling pages
+        if !extra_page_hit_rects.is_empty() && !state.multi_page_selection.is_empty() {
+            let sibling_sel: Vec<(usize, egui::Rect, f64, BTreeSet<usize>)> = extra_page_hit_rects
+                .iter()
+                .filter_map(|&(pg, pr, _, ph)| {
+                    state
+                        .multi_page_selection
+                        .get(&pg)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (pg, pr, ph, s.clone()))
+                })
+                .collect();
+            for (pg, pr, ph, sel_set) in sibling_sel {
+                if let Some(layout) = state.get_or_inspect_page_visual(pg) {
+                    for vo in &layout.objects {
+                        if sel_set.contains(&vo.object_index) {
+                            let r = page_pdf_to_screen(pr, ph, px_per_pt, vo.x_pt, vo.y_pt, vo.width_pt, vo.height_pt);
+                            painter.rect_filled(r, 0.0, sel_fill);
+                            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, sel_stroke), egui::StrokeKind::Outside);
+                        }
+                    }
+                }
+            }
+            let pages_with_sel = state.multi_page_selection.values().filter(|s| !s.is_empty()).count();
+            if pages_with_sel > 1 {
+                let badge = egui::Rect::from_min_size(
+                    avail.left_top() + egui::vec2(10.0, 10.0),
+                    egui::vec2(210.0, 22.0),
+                );
+                painter.rect_filled(badge, 4.0, to_color32(&state.theme.active.colors.panel_bg));
+                painter.rect_stroke(badge, 4.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+                painter.text(
+                    badge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{} obj across {} pages", state.total_selected_count(), pages_with_sel),
+                    egui::FontId::monospace(10.5),
+                    accent,
+                );
+            }
+        }
+
         // Link overlays
         for (i, lk) in state.page_links.iter().enumerate() {
             let [x0, y0, x1, y1] = lk.rect;
@@ -1416,22 +1528,51 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                 egui::Stroke::new(1.5, accent),
                 egui::StrokeKind::Inside,
             );
-        } else if state.active_tool == ActiveTool::BoxOcr {
-            if let (Some((sx, sy)), Some((cx, cy))) =
-                (state.box_ocr_drag_start_pt, state.box_ocr_drag_curr_pt)
+        } else if matches!(
+            state.active_tool,
+            ActiveTool::BoxOcr
+                | ActiveTool::BoxCodeScan
+                | ActiveTool::BoxTableExtract
+                | ActiveTool::BoxFormulaExtract
+        ) {
+            if let (Some((t_pg, sx, sy)), Some((_, cx, cy))) =
+                (state.box_region_drag_start_pt, state.box_region_drag_curr_pt)
             {
-                let bx = sx.min(cx);
-                let by = sy.min(cy);
-                let bw = (cx - sx).abs().max(2.0);
-                let bh = (cy - sy).abs().max(2.0);
-                let sr = pdf_to_screen(bx, by, bw, bh);
-                painter.rect_filled(sr, 2.0, accent.linear_multiply(0.14));
-                painter.rect_stroke(
-                    sr,
-                    2.0,
-                    egui::Stroke::new(1.8, accent),
-                    egui::StrokeKind::Inside,
-                );
+                let target_geom = if t_pg == state.active_page {
+                    Some((page_rect, ph_pt))
+                } else {
+                    extra_page_hit_rects
+                        .iter()
+                        .find(|(p, _, _, _)| *p == t_pg)
+                        .map(|&(_, r, _, ph)| (r, ph))
+                };
+                if let Some((pr, ph)) = target_geom {
+                    let bx = sx.min(cx);
+                    let by = sy.min(cy);
+                    let bw = (cx - sx).abs().max(2.0);
+                    let bh = (cy - sy).abs().max(2.0);
+                    let sr = page_pdf_to_screen(pr, ph, px_per_pt, bx, by, bw, bh);
+                    let box_col = match state.active_tool {
+                        ActiveTool::BoxCodeScan => egui::Color32::from_rgb(34, 197, 94),
+                        ActiveTool::BoxTableExtract => egui::Color32::from_rgb(245, 158, 11),
+                        ActiveTool::BoxFormulaExtract => egui::Color32::from_rgb(168, 85, 247),
+                        _ => accent,
+                    };
+                    painter.rect_filled(sr, 2.0, box_col.linear_multiply(0.16));
+                    painter.rect_stroke(
+                        sr,
+                        2.0,
+                        egui::Stroke::new(1.8, box_col),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        sr.left_top() - egui::vec2(0.0, 11.0),
+                        egui::Align2::LEFT_CENTER,
+                        state.active_tool.label(),
+                        egui::FontId::monospace(10.0),
+                        box_col,
+                    );
+                }
             }
         }
 
@@ -1641,9 +1782,23 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                     let pdf_pt = screen_to_pdf(start_pos);
                     state.shape_draw_start_pdf = Some(pdf_pt);
                     state.shape_draw_curr_pdf = Some(screen_to_pdf(curr_pos));
-                } else if state.active_tool == ActiveTool::BoxOcr && avail.contains(start_pos) {
-                    state.box_ocr_drag_start_pt = Some(screen_to_pdf(start_pos));
-                    state.box_ocr_drag_curr_pt = Some(screen_to_pdf(curr_pos));
+                } else if matches!(
+                    state.active_tool,
+                    ActiveTool::BoxOcr
+                        | ActiveTool::BoxCodeScan
+                        | ActiveTool::BoxTableExtract
+                        | ActiveTool::BoxFormulaExtract
+                ) && avail.contains(start_pos)
+                {
+                    let (t_pg, t_rect, t_ph) = extra_page_hit_rects
+                        .iter()
+                        .find(|(_, r, _, _)| r.contains(start_pos))
+                        .map(|&(p, r, _, ph)| (p, r, ph))
+                        .unwrap_or((state.active_page, page_rect, ph_pt));
+                    let sp = page_screen_to_pdf(t_rect, t_ph, px_per_pt, start_pos);
+                    let cp = page_screen_to_pdf(t_rect, t_ph, px_per_pt, curr_pos);
+                    state.box_region_drag_start_pt = Some((t_pg, sp.0, sp.1));
+                    state.box_region_drag_curr_pt = Some((t_pg, cp.0, cp.1));
                 } else if state.active_tool == ActiveTool::Measure && avail.contains(start_pos) {
                     let pdf_pt = screen_to_pdf(start_pos);
                     state.measure_anchor_pt = Some(pdf_pt);
@@ -1675,8 +1830,18 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                     state.shape_draw_curr_pdf = Some(screen_to_pdf(pos));
                 } else if state.box_ocr_select_start_pt.is_some() {
                     state.box_ocr_select_curr_pt = Some(screen_to_pdf(pos));
-                } else if state.box_ocr_drag_start_pt.is_some() {
-                    state.box_ocr_drag_curr_pt = Some(screen_to_pdf(pos));
+                } else if let Some((t_pg, _, _)) = state.box_region_drag_start_pt {
+                    let (t_rect, t_ph) = if t_pg == state.active_page {
+                        (page_rect, ph_pt)
+                    } else {
+                        extra_page_hit_rects
+                            .iter()
+                            .find(|(p, _, _, _)| *p == t_pg)
+                            .map(|&(_, r, _, ph)| (r, ph))
+                            .unwrap_or((page_rect, ph_pt))
+                    };
+                    let cp = page_screen_to_pdf(t_rect, t_ph, px_per_pt, pos);
+                    state.box_region_drag_curr_pt = Some((t_pg, cp.0, cp.1));
                 } else if let Some(a) = state.measure_anchor_pt {
                     let end_raw = screen_to_pdf(pos);
                     state.measure_current_pt = Some(if shift_down {
@@ -1757,23 +1922,29 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                     if !shift_down {
                         state.clear_transient_selection();
                     }
-                    for o in &state.visual_layout.objects {
-                        if is_page_background_obj(o, pw_pt, ph_pt) {
+                    let mut all_pages_vis = vec![(state.active_page, page_rect, pw_pt, ph_pt)];
+                    all_pages_vis.extend(extra_page_hit_rects.iter().copied());
+                    for (pg, pr, pw, ph) in all_pages_vis {
+                        if !mr.intersects(pr.expand(4.0)) {
                             continue;
                         }
-                        let or = pdf_to_screen(o.x_pt, o.y_pt, o.width_pt, o.height_pt);
-                        if mr.intersects(or) {
-                            state.selected_visual_objects.insert(o.object_index);
-                            state.selected_visual_object_index = Some(o.object_index);
+                        if let Some(layout) = state.get_or_inspect_page_visual(pg) {
+                            for o in &layout.objects {
+                                if is_page_background_obj(o, pw, ph) {
+                                    continue;
+                                }
+                                let or = page_pdf_to_screen(pr, ph, px_per_pt, o.x_pt, o.y_pt, o.width_pt, o.height_pt);
+                                if mr.intersects(or) {
+                                    state.select_on_page(pg, o.object_index);
+                                }
+                            }
                         }
                     }
-                    if !state.selected_visual_objects.is_empty() {
+                    let total_sel = state.total_selected_count();
+                    if total_sel > 0 {
                         state.active_tool = ActiveTool::Select;
                     }
-                    state.log(format!(
-                        "Box selected {} object(s)",
-                        state.selected_visual_objects.len()
-                    ));
+                    state.log(format!("Box selected {total_sel} object(s)"));
                 }
             } else if !state.lasso_points_screen.is_empty() {
                 let poly = std::mem::take(&mut state.lasso_points_screen);
@@ -1781,23 +1952,26 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                     if !shift_down {
                         state.clear_transient_selection();
                     }
-                    for o in &state.visual_layout.objects {
-                        if is_page_background_obj(o, pw_pt, ph_pt) {
-                            continue;
-                        }
-                        let or = pdf_to_screen(o.x_pt, o.y_pt, o.width_pt, o.height_pt);
-                        if object_hits_lasso(or, &poly) {
-                            state.selected_visual_objects.insert(o.object_index);
-                            state.selected_visual_object_index = Some(o.object_index);
+                    let mut all_pages_vis = vec![(state.active_page, page_rect, pw_pt, ph_pt)];
+                    all_pages_vis.extend(extra_page_hit_rects.iter().copied());
+                    for (pg, pr, pw, ph) in all_pages_vis {
+                        if let Some(layout) = state.get_or_inspect_page_visual(pg) {
+                            for o in &layout.objects {
+                                if is_page_background_obj(o, pw, ph) {
+                                    continue;
+                                }
+                                let or = page_pdf_to_screen(pr, ph, px_per_pt, o.x_pt, o.y_pt, o.width_pt, o.height_pt);
+                                if object_hits_lasso(or, &poly) {
+                                    state.select_on_page(pg, o.object_index);
+                                }
+                            }
                         }
                     }
-                    if !state.selected_visual_objects.is_empty() {
+                    let total_sel = state.total_selected_count();
+                    if total_sel > 0 {
                         state.active_tool = ActiveTool::Select;
                     }
-                    state.log(format!(
-                        "Lasso selected {} object(s)",
-                        state.selected_visual_objects.len()
-                    ));
+                    state.log(format!("Lasso selected {total_sel} object(s)"));
                 }
             } else if let (Some((sx, sy)), Some((cx, cy))) = (
                 state.shape_draw_start_pdf.take(),
@@ -1843,17 +2017,65 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                         Err(e) => state.log(format!("Add shape failed: {e}")),
                     }
                 }
-            } else if state.active_tool == ActiveTool::BoxOcr {
-                if let (Some((sx, sy)), Some((cx, cy))) = (
-                    state.box_ocr_drag_start_pt.take(),
-                    state.box_ocr_drag_curr_pt.take(),
+            } else if matches!(
+                state.active_tool,
+                ActiveTool::BoxOcr
+                    | ActiveTool::BoxCodeScan
+                    | ActiveTool::BoxTableExtract
+                    | ActiveTool::BoxFormulaExtract
+            ) {
+                if let (Some((t_pg, sx, sy)), Some((_, cx, cy))) = (
+                    state.box_region_drag_start_pt.take(),
+                    state.box_region_drag_curr_pt.take(),
                 ) {
-                    let bx = sx.min(cx).clamp(0.0, pw_pt);
-                    let by = sy.min(cy).clamp(0.0, ph_pt);
-                    let bw = (sx.max(cx).clamp(0.0, pw_pt) - bx).max(0.0);
-                    let bh = (sy.max(cy).clamp(0.0, ph_pt) - by).max(0.0);
+                    let (t_pw, t_ph) = if t_pg == state.active_page {
+                        (pw_pt, ph_pt)
+                    } else {
+                        extra_page_hit_rects
+                            .iter()
+                            .find(|(p, _, _, _)| *p == t_pg)
+                            .map(|&(_, _, pw, ph)| (pw, ph))
+                            .unwrap_or((pw_pt, ph_pt))
+                    };
+                    let bx = sx.min(cx).clamp(0.0, t_pw);
+                    let by = sy.min(cy).clamp(0.0, t_ph);
+                    let bw = (sx.max(cx).clamp(0.0, t_pw) - bx).max(0.0);
+                    let bh = (sy.max(cy).clamp(0.0, t_ph) - by).max(0.0);
                     if bw > 6.0 && bh > 6.0 {
-                        state.start_box_ocr(state.active_page, [bx, by, bw, bh]);
+                        match state.active_tool {
+                            ActiveTool::BoxOcr => {
+                                state.start_box_ocr(t_pg, [bx, by, bw, bh]);
+                            }
+                            ActiveTool::BoxCodeScan => {
+                                if let Some(bytes) = state.cached_pdf_bytes.as_ref().map(|b| b.as_ref().clone()) {
+                                    match state.renderer.render_region_image(&bytes, t_pg, [bx, by, bw, bh], 300) {
+                                        Ok(img) => {
+                                            let decoded = pede_ef_core::ops::codes::scan_codes_in_image(&img);
+                                            state.codes_state.decoded = decoded;
+                                            state.codes_state.source_label = format!("Box Scan Page {} ({bw:.0}x{bh:.0} pt)", t_pg + 1);
+                                            state.codes_state.source_rect = Some([bx, by, bx + bw, by + bh]);
+                                            state.codes_state.active_tab = 0;
+                                            state.focus_panel(pede_ef_plugin_api::PanelId::Codes);
+                                            state.log(format!(
+                                                "Box QR/Barcode scan found {} code(s)",
+                                                state.codes_state.decoded.len()
+                                            ));
+                                        }
+                                        Err(e) => state.log(format!("Box code scan render failed: {e}")),
+                                    }
+                                }
+                                state.active_tool = ActiveTool::Select;
+                            }
+                            ActiveTool::BoxTableExtract => {
+                                state.extract_tables_for_pages(&[t_pg], Some([bx, by, bw, bh]), true);
+                                state.active_tool = ActiveTool::Select;
+                            }
+                            ActiveTool::BoxFormulaExtract => {
+                                state.extract_formulas_for_page(t_pg, Some([bx, by, bw, bh]), true);
+                                state.active_tool = ActiveTool::Select;
+                            }
+                            _ => {}
+                        }
                     }
                 }
             } else if state.active_tool == ActiveTool::Measure {
@@ -1967,9 +2189,9 @@ fn show_active_canvas_pane(ui: &mut egui::Ui, state: &mut AppState, accent: egui
                         shift_down,
                         &pdf_to_screen,
                     );
-                } else if let Some((clicked_pg, clicked_rect)) = extra_page_hit_rects
+                } else if let Some((clicked_pg, clicked_rect, _, _)) = extra_page_hit_rects
                     .iter()
-                    .find(|(_, r)| r.contains(pos))
+                    .find(|(_, r, _, _)| r.contains(pos))
                     .copied()
                 {
                     let delta = page_rect.center() - clicked_rect.center();
@@ -2627,7 +2849,14 @@ fn show_inline_text_editor(
                     ui.horizontal(|ui| {
                         ui.small(format!("{font_label} · {font_sz:.1}pt"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
+                            if crate::icons::danger_icon_button(
+                                ui,
+                                IconKind::Close,
+                                18.0,
+                                "Cancel inline text edit",
+                            )
+                            .clicked()
+                            {
                                 state.inline_edit_active = false;
                             }
                         });
@@ -2681,14 +2910,14 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
     if !any_modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if state.box_ocr_result.is_some()
-            || state.box_ocr_drag_start_pt.is_some()
+            || state.box_region_drag_start_pt.is_some()
             || state.box_ocr_select_start_pt.is_some()
             || state.box_ocr_in_progress
         {
             state.box_ocr_result = None;
             state.box_ocr_selected_words.clear();
-            state.box_ocr_drag_start_pt = None;
-            state.box_ocr_drag_curr_pt = None;
+            state.box_region_drag_start_pt = None;
+            state.box_region_drag_curr_pt = None;
             state.box_ocr_select_start_pt = None;
             state.box_ocr_select_curr_pt = None;
             state.active_tool = ActiveTool::Select;
@@ -2828,7 +3057,10 @@ fn handle_canvas_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             apply_object_transform(state, ObjectTransform::Translate { dx_pt: 0.0, dy_pt: step }, "Nudge Up");
         } else if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             apply_object_transform(state, ObjectTransform::Translate { dx_pt: 0.0, dy_pt: -step }, "Nudge Down");
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            || state.shortcuts.is_pressed("edit.delete", ctx)
+            || state.shortcuts.is_pressed("edit.delete_bs", ctx)
+        {
             apply_object_transform(state, ObjectTransform::Delete, "Deleted selection");
         } else if !ctrl && !alt && !shift && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(vo) = state.selected_visual_object().cloned() {
@@ -3019,7 +3251,11 @@ fn handle_page_click(
                 }
             }
         }
-        ActiveTool::Pan | ActiveTool::BoxOcr => {}
+        ActiveTool::Pan
+        | ActiveTool::BoxOcr
+        | ActiveTool::BoxCodeScan
+        | ActiveTool::BoxTableExtract
+        | ActiveTool::BoxFormulaExtract => {}
         ActiveTool::Measure => {
             handle_measure_click(state, (pdf_x, pdf_y), shift_down);
         }
@@ -3650,7 +3886,7 @@ fn paint_layout_sibling_pages(
     px_per_pt: f64,
     zoom_pct: u32,
     accent: egui::Color32,
-) -> Vec<(usize, egui::Rect)> {
+) -> Vec<(usize, egui::Rect, f64, f64)> {
     let total = state.page_count();
     if total <= 1 || state.doc_layout_mode == PageLayoutMode::Single {
         return Vec::new();
@@ -3728,33 +3964,38 @@ fn paint_layout_sibling_pages(
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
-        } else if let Some(thumb) = state.thumb_textures.get(&(state.doc_revision, p)) {
-            let img_r = fit_rect_aspect(r, thumb.resolution_vec2().x, thumb.resolution_vec2().y);
-            painter.image(
-                thumb.id(),
-                img_r,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        } else if let Some(bytes) = &state.cached_pdf_bytes {
-            state.render_worker.submit(pede_ef_render::RenderJob {
-                key: TileCacheKey {
-                    doc_revision: state.doc_revision,
-                    page_index: p,
-                    zoom_pct,
-                    tile_rect: None,
-                },
-                is_thumbnail: false,
-                pdf_bytes: std::sync::Arc::clone(bytes),
-                zoom: state.zoom,
-            });
-            painter.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("Page {}", p + 1),
-                egui::FontId::proportional(12.0),
-                egui::Color32::DARK_GRAY,
-            );
+        } else {
+            // Always request crisp zoom-matched rendering for visible sibling pages even while showing fallback thumb!
+            if let Some(bytes) = &state.cached_pdf_bytes {
+                state.render_worker.submit(pede_ef_render::RenderJob {
+                    key: TileCacheKey {
+                        doc_revision: state.doc_revision,
+                        page_index: p,
+                        zoom_pct,
+                        tile_rect: None,
+                    },
+                    is_thumbnail: false,
+                    pdf_bytes: std::sync::Arc::clone(bytes),
+                    zoom: state.zoom,
+                });
+            }
+            if let Some(thumb) = state.thumb_textures.get(&(state.doc_revision, p)) {
+                let img_r = fit_rect_aspect(r, thumb.resolution_vec2().x, thumb.resolution_vec2().y);
+                painter.image(
+                    thumb.id(),
+                    img_r,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("Page {}", p + 1),
+                    egui::FontId::proportional(12.0),
+                    egui::Color32::DARK_GRAY,
+                );
+            }
         }
         painter.rect_stroke(
             r,
@@ -3762,7 +4003,7 @@ fn paint_layout_sibling_pages(
             egui::Stroke::new(1.0, accent.linear_multiply(0.35)),
             egui::StrokeKind::Outside,
         );
-        out.push((p, r));
+        out.push((p, r, pw, ph));
     }
     out
 }

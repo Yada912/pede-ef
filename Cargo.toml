@@ -10,9 +10,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
 description = "Portable high-performance Rust PDF editor, manipulator, and MCP server engineered for multi-gigabyte, multi-thousand-page PDFs."
 repository = "https://github.com/Yada912/pede-ef"
 homepage = "https://github.com/Yada912/pede-ef#readme"
@@ -29,6 +29,7 @@ clap = { version = "4.6", features = ["derive"] }
 eframe = "0.38"
 egui = "0.38"
 egui_dock = { version = "0.23", features = ["serde"] }
+flate2 = "1"
 fontdb = "0.24"
 hex = "0.4"
 image = "0.25"
@@ -38,7 +39,7 @@ memmap2 = "0.9"
 notify = "9.0"
 pdfium-render = "0.9"
 rfd = "0.18"
-rxing = { version = "0.9", default-features = false, features = ["decoders", "full_barcode_format_support", "multi_barcode_readers", "encoding_rs"] }
+rxing = { version = "0.9", default-features = false, features = ["decoders", "encoders", "full_barcode_format_support", "multi_barcode_readers", "encoding_rs"] }
 rmcp = { version = "3.12", features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
@@ -46,6 +47,7 @@ serde_json = "1.0"
 sha2 = "0.11"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["full"] }
+ttf-parser = "0.25"
 
 [profile.release]
 opt-level = 3

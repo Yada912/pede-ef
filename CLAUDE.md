@@ -1,13 +1,13 @@
 # CLAUDE.md — Claude Code Guide for pede-ef
 
-Read **[AGENTS.md](AGENTS.md)** first (then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md)) before scanning files — it holds the crate/file map, coordinate math, and hard-won pitfalls so you spend fewer tokens.
+Read **[AGENTS.md](AGENTS.md)** first (then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md)) before scanning files — it holds the crate/file map, coordinate math, and hard-won pitfalls so you spend fewer tokens. When `graphify-out/` exists, query `graphify-out/wiki/index.md` or run `graphify query "<question>"` first, and run `graphify update .` after code edits.
 
 ## Workspace Snapshot
-- `pede-ef-plugin-api`: `ThemeSpec`, `ModManifest`, `PanelId`, `CommandRegistry`
-- `pede-ef-core`: Zero-copy `memmap2` PDFs, `lopdf` ops, `.pedeef` WAL workspaces, SVG import, `rxing` barcode/QR
+- `pede-ef-plugin-api`: `ThemeSpec` (`ThemeOpacity`, `ThemeBackgrounds`), drop-in `ModManifest`, `PanelId`, `CommandRegistry`
+- `pede-ef-core`: Zero-copy `memmap2` PDFs, `lopdf` ops, `.pedeef` WAL workspaces, outline/merged-cell & layout tables (`.xlsx`), formulas, SVG import, 14-format `rxing` barcode/QR, `ttf-parser` glyph SVG
 - `pede-ef-render`: Hybrid `pdfium.dll` + wireframe renderer, 3-mode OCR, `glyph_font` (`.ttf`), `glyph_atlas`, LRU tile cache
 - `pede-ef-mcp`: `rmcp` stdio MCP server (`49` tools; keep `#[tool_handler(version = "...")]` literal in sync with `Cargo.toml`)
-- `pede-ef-ui`: `eframe`/`egui 0.38` + `egui_dock` desktop workspace, canvas, rulers, N-Up/duplex print, `guide_about` (`Ctrl+K`)
+- `pede-ef-ui`: `eframe`/`egui 0.38` + `egui_dock` workspace, multi-page selection, Tables/Formulas/Codes/Shortcuts/Font panels, panel hover previews, `guide_about` (`Ctrl+K`)
 - `pede-ef-app`: CLI (`--version`, `--mcp`, `--theme`) + GUI launcher
 
 ## Fast Verification Loop

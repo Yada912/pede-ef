@@ -870,3 +870,154 @@ a{{color:#60a5fa}}</style></head>
 <tbody>{rows}</tbody></table></body></html>"#
     )
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontMetricsDetail {
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub is_bold: bool,
+    pub is_italic: bool,
+    pub is_monospace: bool,
+    pub glyph_count: u16,
+    pub family_name: String,
+    pub subfamily_name: String,
+    pub full_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlyphSvgResult {
+    pub ch: char,
+    pub glyph_id: u16,
+    pub advance_width: u16,
+    pub units_per_em: u16,
+    pub path_d: String,
+    pub svg: String,
+    pub view_box: [f32; 4],
+}
+
+pub fn inspect_sfnt_metrics(font_bytes: &[u8]) -> Option<FontMetricsDetail> {
+    let face = ttf_parser::Face::parse(font_bytes, 0).ok()?;
+    let mut family_name = String::new();
+    let mut subfamily_name = String::new();
+    let mut full_name = String::new();
+    for name in face.names() {
+        if let Some(s) = name.to_string() {
+            match name.name_id {
+                ttf_parser::name_id::FAMILY if family_name.is_empty() => family_name = s,
+                ttf_parser::name_id::SUBFAMILY if subfamily_name.is_empty() => subfamily_name = s,
+                ttf_parser::name_id::FULL_NAME if full_name.is_empty() => full_name = s,
+                _ => {}
+            }
+        }
+    }
+    Some(FontMetricsDetail {
+        units_per_em: face.units_per_em(),
+        ascender: face.ascender(),
+        descender: face.descender(),
+        line_gap: face.line_gap(),
+        is_bold: face.is_bold(),
+        is_italic: face.is_italic(),
+        is_monospace: face.is_monospaced(),
+        glyph_count: face.number_of_glyphs(),
+        family_name,
+        subfamily_name,
+        full_name,
+    })
+}
+
+struct SvgOutlineSink {
+    d: String,
+    ascender: f32,
+}
+
+impl ttf_parser::OutlineBuilder for SvgOutlineSink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let uy = self.ascender - y;
+        self.d.push_str(&format!("M{x:.2} {uy:.2} "));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let uy = self.ascender - y;
+        self.d.push_str(&format!("L{x:.2} {uy:.2} "));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let uy1 = self.ascender - y1;
+        let uy = self.ascender - y;
+        self.d.push_str(&format!("Q{x1:.2} {uy1:.2} {x:.2} {uy:.2} "));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let uy1 = self.ascender - y1;
+        let uy2 = self.ascender - y2;
+        let uy = self.ascender - y;
+        self.d
+            .push_str(&format!("C{x1:.2} {uy1:.2} {x2:.2} {uy2:.2} {x:.2} {uy:.2} "));
+    }
+
+    fn close(&mut self) {
+        self.d.push_str("Z ");
+    }
+}
+
+/// Extracts a clean upright SVG path & `<svg>` document for `ch` from raw `.ttf`/`.otf` bytes.
+pub fn extract_glyph_svg(font_bytes: &[u8], ch: char) -> Option<GlyphSvgResult> {
+    let face = ttf_parser::Face::parse(font_bytes, 0).ok()?;
+    let gid = face.glyph_index(ch)?;
+    let upm = face.units_per_em().max(1);
+    let asc = face.ascender() as f32;
+    let desc = face.descender() as f32;
+    let adv = face.glyph_hor_advance(gid).unwrap_or(upm / 2);
+
+    let mut sink = SvgOutlineSink {
+        d: String::new(),
+        ascender: asc,
+    };
+    let bbox = face.outline_glyph(gid, &mut sink);
+    let path_d = sink.d.trim().to_string();
+    let total_h = (asc - desc).max(upm as f32);
+    let vb = if let Some(bb) = bbox {
+        let min_x = (bb.x_min as f32).min(0.0);
+        let max_x = (bb.x_max as f32).max(adv as f32);
+        let top = (asc - bb.y_max as f32).min(0.0);
+        let bot = (asc - bb.y_min as f32).max(total_h);
+        [min_x, top, (max_x - min_x).max(1.0), (bot - top).max(1.0)]
+    } else {
+        [0.0, 0.0, (adv as f32).max(1.0), total_h]
+    };
+
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{:.1} {:.1} {:.1} {:.1}\">\n  <path d=\"{}\" fill=\"currentColor\"/>\n</svg>",
+        vb[0], vb[1], vb[2], vb[3], path_d
+    );
+
+    Some(GlyphSvgResult {
+        ch,
+        glyph_id: gid.0,
+        advance_width: adv,
+        units_per_em: upm,
+        path_d,
+        svg,
+        view_box: vb,
+    })
+}
+
+#[cfg(test)]
+mod glyph_svg_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_glyph_svg_from_system_font_when_present() {
+        let win_arial = std::path::Path::new("C:\\Windows\\Fonts\\arial.ttf");
+        if win_arial.is_file() {
+            let bytes = std::fs::read(win_arial).unwrap();
+            let metrics = inspect_sfnt_metrics(&bytes).expect("arial metrics");
+            assert!(metrics.units_per_em >= 512);
+            let res = extract_glyph_svg(&bytes, 'A').expect("glyph A svg");
+            assert!(!res.path_d.is_empty());
+            assert!(res.svg.contains("<svg") && res.svg.contains("<path"));
+        }
+    }
+}

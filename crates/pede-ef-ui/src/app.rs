@@ -1,6 +1,6 @@
 use crate::branding::{show_small_logotype};
 use crate::icons::{icon_button, IconKind};
-use crate::layout::{show_dock_area, WorkspaceLayout};
+use crate::layout::{predict_target_rect, show_dock_area, PanelOpenTarget, WorkspaceLayout};
 use crate::panels::pages::show_merge_modal;
 use crate::panels::render_panel_contents;
 use crate::print::show_print_modal;
@@ -24,6 +24,7 @@ use std::path::Path;
 pub struct PedeEfApp {
     pub state: AppState,
     panel_rects: BTreeMap<PanelId, egui::Rect>,
+    dock_area_rect: egui::Rect,
     last_pointer_pos: Option<egui::Pos2>,
 }
 
@@ -32,6 +33,7 @@ impl PedeEfApp {
         Self {
             state: AppState::new(initial_file, initial_theme),
             panel_rects: BTreeMap::new(),
+            dock_area_rect: egui::Rect::NOTHING,
             last_pointer_pos: None,
         }
     }
@@ -171,6 +173,22 @@ impl PedeEfApp {
                             self.state.focus_panel(PanelId::Layers);
                             ui.close();
                         }
+                        if ui.button("Tables & Spreadsheets...").clicked() {
+                            self.state.focus_panel(PanelId::Tables);
+                            ui.close();
+                        }
+                        if ui.button("Formulas Extractor...").clicked() {
+                            self.state.focus_panel(PanelId::Formulas);
+                            ui.close();
+                        }
+                        if ui.button("QR & Barcodes Studio...").clicked() {
+                            self.state.focus_panel(PanelId::Codes);
+                            ui.close();
+                        }
+                        if ui.button("Keyboard Shortcuts...").clicked() {
+                            self.state.focus_panel(PanelId::Shortcuts);
+                            ui.close();
+                        }
                         if ui.button("Metadata, Signatures & Versions").clicked() {
                             self.state.focus_panel(PanelId::Metadata);
                             ui.close();
@@ -183,26 +201,91 @@ impl PedeEfApp {
                     });
 
                     ui.menu_button("View / Panels", |ui| {
+                        ui.set_min_width(340.0);
+                        ui.small("Hover any panel row or button to preview area (including closed panels):");
+                        ui.horizontal(|ui| {
+                            ui.small(egui::RichText::new("Panel").weak());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.small(egui::RichText::new("Side / Window").weak());
+                            });
+                        });
+                        ui.separator();
+                        let accent = to_color32(&self.state.theme.active.colors.accent);
                         for &panel in PanelId::all_dockable() {
                             if panel == PanelId::Canvas {
                                 continue;
                             }
                             let vis = self.state.layout.is_visible(panel);
-                            if ui.checkbox(&mut { vis }, panel.title()).clicked() {
-                                if vis {
-                                    self.state.layout.popped_out.retain(|e| e.panel != panel);
-                                    if let Some(tp) = self.state.layout.dock_state.find_tab(&panel) {
-                                        self.state.layout.dock_state.remove_tab(tp);
+                            let effective_target = if self.state.layout.is_popped_out(panel) {
+                                PanelOpenTarget::PopOutWindow
+                            } else {
+                                self.state.panel_effective_target(panel)
+                            };
+                            let mut hovered_specific: Option<PanelOpenTarget> = None;
+                            let row_resp = ui.horizontal(|ui| {
+                                let mut checked = vis;
+                                let cb_resp = ui.checkbox(&mut checked, panel.title());
+                                if cb_resp.clicked() {
+                                    if vis {
+                                        self.state.layout.popped_out.retain(|e| e.panel != panel);
+                                        if let Some(tp) = self.state.layout.dock_state.find_tab(&panel) {
+                                            self.state.layout.dock_state.remove_tab(tp);
+                                        }
+                                        if panel == PanelId::Find {
+                                            self.state.layout.find_docked_by_user = false;
+                                        }
+                                    } else {
+                                        self.state.focus_panel(panel);
                                     }
-                                    if panel == PanelId::Find {
-                                        self.state.layout.find_docked_by_user = false;
-                                    }
-                                } else if panel == PanelId::Find {
-                                    self.state.layout.open_find_panel();
-                                } else {
-                                    self.state.layout.focus_or_open(panel);
+                                    self.state.visible_panels_snapshot = self.state.layout.visible_panels();
                                 }
-                                self.state.visible_panels_snapshot = self.state.layout.visible_panels();
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    // Iterated right-to-left so visual order left-to-right is L R T B C Win.
+                                    for &opt in PanelOpenTarget::placement_buttons().iter().rev() {
+                                        let is_sel = effective_target == opt;
+                                        let min_w = if opt == PanelOpenTarget::PopOutWindow {
+                                            30.0
+                                        } else {
+                                            20.0
+                                        };
+                                        let mut btn = egui::Button::new(
+                                            egui::RichText::new(opt.short_label()).size(10.5),
+                                        )
+                                        .min_size(egui::vec2(min_w, 18.0));
+                                        if is_sel {
+                                            btn = btn
+                                                .fill(accent.linear_multiply(0.28))
+                                                .stroke(egui::Stroke::new(1.0, accent));
+                                        }
+                                        let bresp = ui.add(btn).on_hover_text(format!(
+                                            "{} — {}",
+                                            opt.label(),
+                                            if vis {
+                                                "click to move panel immediately"
+                                            } else {
+                                                "click to set open destination"
+                                            }
+                                        ));
+                                        if bresp.hovered() {
+                                            hovered_specific = Some(opt);
+                                        }
+                                        if bresp.clicked() {
+                                            self.state.panel_open_targets.insert(panel, opt);
+                                            self.state.save_display_prefs();
+                                            if vis {
+                                                self.state.layout.dock_panel_to_target(panel, opt);
+                                                self.state.visible_panels_snapshot =
+                                                    self.state.layout.visible_panels();
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(opt) = hovered_specific {
+                                self.state.hovered_menu_panel = Some((panel, Some(opt)));
+                            } else if row_resp.response.hovered() || row_resp.response.contains_pointer() {
+                                self.state.hovered_menu_panel = Some((panel, None));
                             }
                         }
                         ui.separator();
@@ -215,6 +298,10 @@ impl PedeEfApp {
                             let layout_path = crate::theme::portable_root().join("workspace_layout.json");
                             self.state.layout.save(&layout_path);
                             self.state.log(format!("Saved {}", layout_path.display()));
+                            ui.close();
+                        }
+                        if ui.button("Customize Shortcuts...").clicked() {
+                            self.state.focus_panel(PanelId::Shortcuts);
                             ui.close();
                         }
                         if ui.button("Preferences & Themes...").clicked() {
@@ -550,7 +637,14 @@ impl PedeEfApp {
                                     }
 
                                     if self.state.tabs.len() > 1 || self.state.handle.is_some() {
-                                        if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                                        if crate::icons::danger_icon_button(
+                                            ui,
+                                            IconKind::Close,
+                                            16.0,
+                                            "Close tab",
+                                        )
+                                        .clicked()
+                                        {
                                             close_idx = Some(i);
                                         }
                                     }
@@ -832,6 +926,7 @@ impl eframe::App for PedeEfApp {
         if let Some(p) = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())) {
             self.last_pointer_pos = Some(p);
         }
+        self.state.hovered_menu_panel = None;
         self.state.theme.poll_hot_reload();
         self.state.theme.apply_to_egui(&ctx);
         self.state.poll_render_worker(&ctx);
@@ -892,40 +987,54 @@ impl eframe::App for PedeEfApp {
             }
         }
 
-        // Global shortcuts
-        if ctx.input(|i| {
-            (i.modifiers.ctrl || i.modifiers.command)
-                && (i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::H))
-        }) && self.state.handle.is_some()
-        {
-            self.state.find_replace_expanded = true;
-            self.state.open_find_panel();
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
-            if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
-                self.state.open_path_in_new_tab(&p);
+        // Global shortcuts (default + customized + mod bindings when not capturing or typing)
+        if !ctx.egui_wants_keyboard_input() && self.state.recording_shortcut_id.is_none() {
+            if self.state.shortcuts.is_pressed("view.find", &ctx)
+                || ctx.input(|i| {
+                    (i.modifiers.ctrl || i.modifiers.command)
+                        && (i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::H))
+                })
+            {
+                if self.state.handle.is_some() {
+                    self.state.find_replace_expanded = true;
+                    self.state.open_find_panel();
+                }
+            } else if self.state.shortcuts.is_pressed("file.open", &ctx) {
+                if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
+                    self.state.open_path_in_new_tab(&p);
+                }
+            } else if self.state.shortcuts.is_pressed("file.save_dup", &ctx) {
+                if self.state.handle.is_some() {
+                    let _ = self.duplicate_save_dialog();
+                }
+            } else if self.state.shortcuts.is_pressed("file.save", &ctx) {
+                if self.state.handle.is_some() {
+                    self.state.show_save_modal = true;
+                }
+            } else if self.state.shortcuts.is_pressed("file.print", &ctx) {
+                if self.state.handle.is_some() {
+                    self.state.print_state.refresh_printers();
+                    self.state.show_print_modal = true;
+                }
+            } else if self.state.shortcuts.is_pressed("edit.undo", &ctx) {
+                self.state.undo();
+            } else if self.state.shortcuts.is_pressed("edit.redo", &ctx) {
+                self.state.redo();
+            } else if self.state.shortcuts.is_pressed("view.command_search", &ctx) {
+                self.state.ribbon_search_focus_req = true;
+            } else {
+                let custom_hit = self
+                    .state
+                    .shortcuts
+                    .entries
+                    .iter()
+                    .find(|e| (e.is_custom || e.id.starts_with("mod.")) && e.chord.as_ref().is_some_and(|ch| ch.pressed_in(&ctx)))
+                    .map(|e| e.command_id.clone());
+                if let Some(cmd_id) = custom_hit {
+                    crate::panels::guide_about::execute_command_id(&mut self.state, &cmd_id);
+                }
             }
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S))
-            && self.state.handle.is_some()
-        {
-            let _ = self.duplicate_save_dialog();
-        } else if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::S))
-            && self.state.handle.is_some()
-        {
-            self.state.show_save_modal = true;
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::P)) && self.state.handle.is_some() {
-            self.state.print_state.refresh_printers();
-            self.state.show_print_modal = true;
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
-            self.state.undo();
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Y)) {
-            self.state.redo();
-        }
-        if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::K)) {
+        } else if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::K)) {
             self.state.ribbon_search_focus_req = true;
         }
 
@@ -944,11 +1053,19 @@ impl eframe::App for PedeEfApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(to_color32(&self.state.theme.active.colors.canvas_bg)))
             .show(ui, |ui| {
+                self.dock_area_rect = ui.max_rect();
                 let mut layout = std::mem::take(&mut self.state.layout);
+                let theme_spec_snapshot = self.state.theme.active.clone();
                 let mut render_fn = |panel_ui: &mut egui::Ui, panel_id: PanelId, is_popout: bool| {
                     render_panel_contents(panel_ui, &mut self.state, panel_id, is_popout);
                 };
-                show_dock_area(ui, &mut layout, &mut render_fn, &mut self.panel_rects);
+                show_dock_area(
+                    ui,
+                    &mut layout,
+                    &theme_spec_snapshot,
+                    &mut render_fn,
+                    &mut self.panel_rects,
+                );
                 self.state.layout = layout;
                 let post_actions: Vec<_> = self.state.pending_layout_actions.drain(..).collect();
                 for act in post_actions {
@@ -1023,6 +1140,88 @@ impl eframe::App for PedeEfApp {
                     || self.state.last_zoom_change_time.is_some()))
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(24));
+        }
+
+        // Hover highlight overlay when hovering a panel entry or target button inside View / Panels menu
+        if let Some((hp, target_override)) = self.state.hovered_menu_panel {
+            let accent = to_color32(&self.state.theme.active.colors.accent);
+            let warn_col = to_color32(&self.state.theme.active.colors.warning);
+            let (prect, highlight_col, badge_txt) = if let Some(tgt) = target_override {
+                let r = predict_target_rect(self.dock_area_rect, hp, tgt, &self.panel_rects);
+                (
+                    r,
+                    accent,
+                    format!(
+                        "{} -> {} · {:.0} × {:.0} px",
+                        hp.title(),
+                        tgt.label(),
+                        r.width(),
+                        r.height()
+                    ),
+                )
+            } else if let Some((r, sib_opt)) = self.state.layout.dock_leaf_rect_for(hp, &self.panel_rects) {
+                let status = match sib_opt {
+                    Some(sib) => format!("Tab behind {}", sib.title()),
+                    None => "Active".into(),
+                };
+                (
+                    r,
+                    accent,
+                    format!("{} ({status}) · {:.0} × {:.0} px", hp.title(), r.width(), r.height()),
+                )
+            } else if self.state.layout.is_popped_out(hp) {
+                let r = predict_target_rect(
+                    self.dock_area_rect,
+                    hp,
+                    PanelOpenTarget::PopOutWindow,
+                    &self.panel_rects,
+                );
+                (
+                    r,
+                    accent,
+                    format!("{} (Floating Window) · {:.0} × {:.0} px", hp.title(), r.width(), r.height()),
+                )
+            } else {
+                let tgt = self.state.panel_effective_target(hp);
+                let r = predict_target_rect(self.dock_area_rect, hp, tgt, &self.panel_rects);
+                (
+                    r,
+                    warn_col,
+                    format!(
+                        "{} (Inactive · opens in {}) · {:.0} × {:.0} px",
+                        hp.title(),
+                        tgt.label(),
+                        r.width(),
+                        r.height()
+                    ),
+                )
+            };
+
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::unique("pede_ef_panel_hover_preview"),
+            ));
+            painter.rect_filled(prect, 4.0, highlight_col.linear_multiply(0.16));
+            painter.rect_stroke(
+                prect,
+                4.0,
+                egui::Stroke::new(2.5, highlight_col),
+                egui::StrokeKind::Inside,
+            );
+            let screen = ctx.content_rect();
+            let badge_w = (badge_txt.len() as f32 * 6.8 + 18.0).clamp(160.0, screen.width() - 16.0);
+            let raw_min = prect.left_top() + egui::vec2(8.0, 8.0);
+            let bx = raw_min.x.clamp(screen.left() + 4.0, (screen.right() - badge_w - 4.0).max(screen.left() + 4.0));
+            let by = raw_min.y.clamp(screen.top() + 4.0, (screen.bottom() - 28.0).max(screen.top() + 4.0));
+            let badge = egui::Rect::from_min_size(egui::pos2(bx, by), egui::vec2(badge_w, 22.0));
+            painter.rect_filled(badge, 4.0, highlight_col);
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                badge_txt,
+                egui::FontId::monospace(10.5),
+                egui::Color32::WHITE,
+            );
         }
     }
 
@@ -1120,16 +1319,17 @@ pub fn trigger_qr_scan_selection(state: &mut AppState) {
         }
     }
 
-    state.code_scan_results = deduped;
-    state.code_scan_source_label = format!(
+    state.codes_state.decoded = deduped;
+    state.codes_state.source_label = format!(
         "{:?} #{} ({:.0}x{:.0} pt)",
         vo.kind, vo.object_index, vo.width_pt, vo.height_pt
     );
-    state.code_scan_source_rect = Some(rect);
-    state.show_code_scan_modal = true;
+    state.codes_state.source_rect = Some(rect);
+    state.codes_state.active_tab = 0;
+    state.focus_panel(PanelId::Codes);
     state.log(format!(
         "QR/Barcode scan found {} code(s) in object #{}",
-        state.code_scan_results.len(),
+        state.codes_state.decoded.len(),
         vo.object_index
     ));
 }

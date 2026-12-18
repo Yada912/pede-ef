@@ -5,13 +5,13 @@
 <h1 align="center">pede-ef — Portable Rust PDF Editor & MCP Server</h1>
 
 <p align="center">
-  High-performance, zero-install PDF editor, visual manipulator, 3-mode OCR & watermark workstation, calibrated ruler & measurement studio, N-Up/duplex print suite, and 49-tool Model Context Protocol (MCP) server engineered in Rust for gigabyte-scale, multi-thousand-page PDFs.
+  High-performance, zero-install PDF editor, visual manipulator, 3-mode OCR & watermark workstation, outline-aware table & formula extractor, 14-format QR/barcode studio, N-Up/duplex print suite, and 49-tool Model Context Protocol (MCP) server engineered in Rust for gigabyte-scale, multi-thousand-page PDFs.
 </p>
 
 <p align="center">
   <a href="https://github.com/Yada912/pede-ef/releases/latest"><img src="https://img.shields.io/github/v/release/Yada912/pede-ef?include_prereleases&style=flat-square" alt="Latest Release" /></a>
   <a href="https://github.com/Yada912/pede-ef/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Yada912/pede-ef/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange?style=flat-square" alt="PolyForm Noncommercial License 1.0.0" /></a>
   <img src="https://img.shields.io/badge/rust-2024%20edition-orange?style=flat-square" alt="Rust 2024" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20(Portable)-0078D6?style=flat-square" alt="Windows Portable" />
 </p>
@@ -21,7 +21,7 @@
 ## Table of Contents
 
 1. [What Is pede-ef?](#what-is-pede-ef)
-2. [What's New in v0.3.0 (Changelog)](#whats-new-in-v030-changelog)
+2. [What's New in v0.4.0 (Changelog)](#whats-new-in-v040-changelog)
 3. [Download & Release Editions](#download--release-editions)
 4. [True Portability (Zero-Install, USB-Ready)](#true-portability-zero-install-usb-ready)
 5. [Key Capabilities](#key-capabilities)
@@ -29,8 +29,9 @@
 7. [How to Use It](#how-to-use-it)
 8. [MCP Server Integration (AI Agents)](#mcp-server-integration-ai-agents)
 9. [Building from Source & Creating Releases](#building-from-source--creating-releases)
-10. [Customization: Themes & Mods](#customization-themes--mods)
-11. [Contributing & License](#contributing--license)
+10. [Customization: Themes, Mods & Shortcuts](#customization-themes-mods--shortcuts)
+11. [Knowledge Graph & AI Contributor Guide](#knowledge-graph--ai-contributor-guide)
+12. [Contributing & License](#contributing--license)
 
 ---
 
@@ -42,16 +43,16 @@ Unlike browser-based or Electron PDF tools that load entire documents into RAM t
 
 ---
 
-## What's New in v0.3.0 (Changelog)
+## What's New in v0.4.0 (Changelog)
 
 > Full release history lives in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](https://github.com/Yada912/pede-ef/releases).
 
-- **Ribbon Command Search (`Ctrl+K`), Startup User Guide & About Dialog**: Search and launch any tool, panel, OCR mode, alignment, layout, or help dialog from the top menu bar; explore guided examples in the startup User Guide (toggleable on/off) and About modal.
-- **3-Mode OCR Overhaul & Box OCR Drag-Box Selection**: Pre-OCR upscaling/contrast/sharpen pipeline, improved vector/raster `.ttf` glyph synthesis with missing-glyph fallback, seamless 4-edge bilinear background cloning and baseline glyph composition for Cropped Scan Glyphs, plus drag-box marquee word selection inside Box OCR regions.
-- **4-Edge Calibrated Rulers, 1:1 Real Size Scale & Measurements Panel**: Multi-unit rulers (`mm`/`cm`/`in`/`pt`/`px`), point-to-point distance measurement (`M`), Win32 physical PPI detection + 50 mm visual ruler calibration bar, and Measurement inspection/object alignment.
-- **Multi-View Splits, Custom Grid Layouts, Find & Replace (`Ctrl+F`) & Font Viewer**: Resizable Side-by-Side / Top-Bottom / Quad splits, aspect-preserving page grids, drag-pages-to-view, multi-page Find & Replace across text/fonts/colors/vectors/images, and a browsable Font Viewer + grouped font picker.
-- **11 Vector Shapes, Pure-Rust SVG Importer, 3-Mode Image Extraction & QR/Barcode Scanning**: Add 11 vector shapes, import `.svg` paths natively, extract raw/transparent/white-background images recursively, scan QR and 1D/2D barcodes (`rxing`), and transform/reorder layers without clip-cropping or color bleed.
-- **49 MCP Tools & AI Dev Docs**: 12 new token-optimized MCP tools (`pdf_guide`, `pdf_batch`, `pdf_find`, `pdf_replace`, `pdf_inspect_visual`, `pdf_add_shape`, `pdf_add_svg`, `pdf_transform_objects`, `pdf_extract_image_mode`, `pdf_change_text_font`, `pdf_scan_codes`, `pdf_measure`) plus `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/pede-ef.mdc`, and `docs/`.
+- **Outline-Aware & Merged-Cell Table Extractor (`Tables & Sheets`)**: Detects PDF vector cell outlines & thin divider bars to recover merged cells (`rowspan`/`colspan`), falls back cleanly to alignment/whitespace-valley heuristics on borderless tables, stitches multi-page tables, and exports `.xlsx` (with `<mergeCells>`), CSV, TSV, Markdown, HTML, and JSON.
+- **Math Formula Extractor & Editor (`Formulas`)**: Reconstructs fractions, superscripts/subscripts, and math symbols into editable LaTeX with live preview, 7 output formats (`LaTeX`, `MathML`, `Unicode`, `AsciiMath`, `Typst`, `PlainText`, `SVG`), and direct SVG insertion.
+- **Dedicated Pop-Out QR & Barcode Studio (`QR & Barcodes`)**: Interactive pop-out studio with **Box Scan Region** on the canvas, templates (`Wi-Fi`, `vCard`, `Email`, `SMS`, `Geo`), colors/transparency, PNG/SVG export, and **14 `rxing` encoder formats**.
+- **Unified Panel Chrome, `View / Panels` Placement & Live Previews**: 1-click `L / R / T / B / C / Win` placement buttons with live hover rectangles for active, background-tabbed, floating, and closed panels; full-zoom multi-page rendering, cross-page marquee/lasso selection, `Backspace` delete, and hover/danger highlights on Close & Trash buttons.
+- **SFNT Font Viewer + Glyph SVG, Full Visual Styling, Drop-In Mods & Shortcuts Panel**: Inspect font styles/metrics/specimens and copy/save/insert individual glyph SVGs via `ttf-parser`; tweak panel opacities & image backgrounds (`ThemeOpacity`, `ThemeBackgrounds`); drop folder/single-file mods into `mods/` (`midnight-glass`, `quick-workflows`); customize keybindings & mod triggers in **Shortcuts** (`shortcuts.json`).
+- **Knowledge Graph (`graphify-out/`) & PolyForm Noncommercial License 1.0.0**: Added a full AST + docs knowledge graph (`graph.json`, `graph.html`, `wiki/index.md`) and transitioned licensing to **PolyForm Noncommercial License 1.0.0** (source-available, open to contributions, non-commercial use only).
 
 ---
 
@@ -61,9 +62,9 @@ Grab the ready-to-run Windows x64 bundles from [**GitHub Releases**](https://git
 
 | Release Archive | Included Files | Best For |
 | --- | --- | --- |
-| **`pede-ef-v*-windows-x64-portable-full.zip`** *(Recommended)* | `pede-ef.exe`, `pdfium.dll`, `themes/`, `mods/`, `README.md`, `LICENSE`, `PORTABLE_QUICKSTART.txt` | Complete desktop workstation: Chrome-grade PDFium rendering, visual object manipulation, font editing, N-Up/duplex printing, themes & mods |
-| **`pede-ef-v*-windows-x64-standalone-lite.zip`** | `pede-ef.exe`, `themes/`, `scripts/fetch-pdfium.ps1`, `README.md`, `LICENSE`, `PORTABLE_QUICKSTART.txt` | Minimal footprint download, pure-Rust wireframe mode, structural page/image/vector/link/metadata edits, or adding `pdfium.dll` later |
-| **`pede-ef-v*-windows-x64-mcp-agent-pack.zip`** | `pede-ef.exe`, `pdfium.dll`, `mcp-config.example.json`, `README.md`, `LICENSE` | Turnkey headless MCP server drop-in for Claude Desktop, Cursor, Windsurf, or Antigravity |
+| **`pede-ef-v*-windows-x64-portable-full.zip`** *(Recommended)* | `pede-ef.exe`, `pdfium.dll`, `themes/`, `mods/`, `README.md`, `LICENSE`, `NOTICE`, `PORTABLE_QUICKSTART.txt` | Complete desktop workstation: Chrome-grade PDFium rendering, visual object manipulation, tables/formulas/codes studio, themes & mods |
+| **`pede-ef-v*-windows-x64-standalone-lite.zip`** | `pede-ef.exe`, `themes/`, `scripts/fetch-pdfium.ps1`, `README.md`, `LICENSE`, `NOTICE`, `PORTABLE_QUICKSTART.txt` | Minimal footprint download, pure-Rust wireframe mode, structural page/image/vector/link/metadata edits, or adding `pdfium.dll` later |
+| **`pede-ef-v*-windows-x64-mcp-agent-pack.zip`** | `pede-ef.exe`, `pdfium.dll`, `mcp-config.example.json`, `MCP_AGENT_GUIDE.md`, `README.md`, `LICENSE`, `NOTICE` | Turnkey headless MCP server drop-in for Claude Desktop, Cursor, Windsurf, or Antigravity |
 | **`SHA256SUMS.txt`** | Checksums for all release `.zip` archives | Integrity verification (`Get-FileHash`) |
 
 ---
@@ -73,7 +74,7 @@ Grab the ready-to-run Windows x64 bundles from [**GitHub Releases**](https://git
 `pede-ef` is designed from the ground up to run portably from any folder, USB flash drive, network share, or synced project directory:
 
 - **Zero Installer & Zero OS Pollution**: Does not touch the Windows Registry, requires no admin rights, and writes nothing to `%APPDATA%` or `%LOCALAPPDATA%`.
-- **Executable-Relative Asset Resolution (`portable_root()`)**: Wherever `pede-ef.exe` lives, it automatically resolves sibling `pdfium.dll`, `themes/`, `mods/`, and `workspace_layout.json` next to the binary — even if you launch a PDF from Windows **"Open With"** or a different working directory.
+- **Executable-Relative Asset Resolution (`portable_root()`)**: Wherever `pede-ef.exe` lives, it automatically resolves sibling `pdfium.dll`, `themes/`, `mods/`, `workspace_layout.json`, `display_prefs.json`, and `shortcuts.json` next to the binary — even if you launch a PDF from Windows **"Open With"** or a different working directory.
 - **Custom PDFium Override & Graceful Fallback**:
   - Lookup order: `$PEDE_EF_PDFIUM_PATH` -> `<exe_dir>/pdfium.dll` -> `<exe_dir>/vendor/pdfium/pdfium.dll` -> current working directory -> system library -> **built-in Rust wireframe fallback**.
   - Even without `pdfium.dll`, `pede-ef` opens multi-gigabyte PDFs, edits metadata/pages/links/text boxes/images, exports, and serves MCP calls cleanly.
@@ -112,7 +113,9 @@ Grab the ready-to-run Windows x64 bundles from [**GitHub Releases**](https://git
 - **Page Organizer & Page-to-Image Export**: Drag-and-drop page reordering, multi-select with `Shift`/`Ctrl`, rotate `±90°`/`180°`, Portrait/Landscape toggle, `A4`/`Letter`/`Legal`/`A3`/`A5`/`Tabloid` or inline **Custom** paper dimensions (`mm`/`pt`/`cm`/`in`, `↔ Swap`, `From Page`, `ResizeMode`), duplicate, extract to PDF/tab/image (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `ICO`, `TGA` @ `150`/`300`/`600` DPI), insert blank/image pages, and right-click context menus.
 - **Lossless Images**: Inspect image pixel dimensions & encoding, copy RGBA bitmaps to the OS clipboard, extract raw original embedded streams (`.jpg`, `.jp2`, `.png`), or add/re-place/remove images.
 - **Vectors to SVG**: Select any PDF vector path and copy or export it directly as clean `.svg`.
-- **Fonts & Font Searcher Handoff Pack**: Inspect glyph/language coverage (`Latin`, etc.), extract extractable embedded `.ttf`/`.otf` binaries, or generate a complete Font Searcher Handoff folder (binaries + high-res PNG/SVG specimen templates + HTML/JSON report).
+- **Fonts, SFNT Viewer & Searcher Handoff Pack**: Inspect glyph/language coverage, view variant styles (`Regular`/`Bold`/`Italic`) and multi-size specimen waterfalls (`ttf-parser`), copy/save/insert individual glyph `.svg` paths via right-click, extract embedded `.ttf`/`.otf` binaries, or generate a complete Font Searcher Handoff folder (binaries + high-res PNG/SVG specimen templates + HTML/JSON report).
+- **Spreadsheet / Table & Formula Extractors**: Extract outline-aware & merged-cell tables (`colspan`/`rowspan`) or layout-inferred tables across multi-page ranges into editable spreadsheet tabs (`.xlsx`, CSV, TSV, Markdown, HTML, JSON), and reconstruct math formulas into editable LaTeX, MathML, Typst, AsciiMath, Unicode, PlainText, or SVG.
+- **Pop-Out QR & Barcode Studio**: Scan PDF images or arbitrary drawn canvas regions (**Box Scan Region**) and generate 14 barcode/2D formats (`QR Code`, `Aztec`, `Data Matrix`, `PDF417`, `Code 128`, `Code 39`, `Code 93`, `Codabar`, `EAN-13`, `EAN-8`, `UPC-A`, `UPC-E`, `ITF`, `Telepen`) with templates (`Wi-Fi`, `vCard`, `Email`, `SMS`, `Geo`), PNG/SVG export, and direct page placement.
 - **Hyperlinks, Signatures, Extended Metadata & Previous Versions**: Full CRUD on embedded URI / GoToPage hyperlinks; typed, freehand-drawn, or image-stamped signatures + AcroForm `/FT /Sig` inspection/removal + Catalog `/Perms /DocMDP`; edit Info + XMP + Catalog attributes, OS file timestamps/attributes, filename, owner, inspect/recover incremental `%%EOF` historical revisions, and track **Current vs. Potential Size** live in the footer.
 
 ### N-Up, 2-Sided & Fixed-Margin Cut Printing (`Ctrl+P`)
@@ -145,11 +148,11 @@ flowchart LR
 
 | Crate | Responsibility |
 | --- | --- |
-| `crates/pede-ef-core` | Zero-copy `memmap2` file opening, lazy structural & page tree parsing, atomic writes, `.pedeef` WAL workspaces, Undo/Redo snapshots, SVG import, QR/barcode decoding (`rxing`), page/merge/image/vector/font/text/link/signature/metadata operations, incremental & clean export |
+| `crates/pede-ef-core` | Zero-copy `memmap2` file opening, lazy structural & page tree parsing, atomic writes, `.pedeef` WAL workspaces, Undo/Redo snapshots, SVG import, outline/merged-cell & layout tables + `.xlsx`, math formulas, 14-format `rxing` QR/barcodes, `ttf-parser` glyph SVG, page/merge/image/vector/font/text/link/signature/metadata ops, incremental & clean export |
 | `crates/pede-ef-render` | Hybrid renderer dynamically binding `pdfium.dll` (clip-preserving transforms, paint-preserving Z-order reorders, original-font editing, 11 shapes), 3-mode OCR + `glyph_font` + `glyph_atlas`, pure-Rust wireframe fallback, and bounded-RAM worker cache |
 | `crates/pede-ef-mcp` | Official `rmcp` MCP stdio server exposing 49 token-optimized tools with persistent session pooling (`pdf_open` -> batch/edits -> `pdf_export` -> `pdf_close`) |
-| `crates/pede-ef-plugin-api` | Theme schema (`ThemeSpec`), hex color parsing, `ModManifest` discovery (`mods/<id>/mod.json`), `CommandRegistry`, and panel/extension traits |
-| `crates/pede-ef-ui` | Hardware-accelerated IDE workspace, 4-side docking + OS pop-out windows, hot-reload JSON theming, smooth cached viewport + debounced zoom, Box/Lasso/Handle canvas, N-Up/duplex Windows print engine |
+| `crates/pede-ef-plugin-api` | Full Theme schema (`ThemeSpec`, `ThemeOpacity`, `ThemeBackgrounds`), hex color parsing, folder + single-file `ModManifest` discovery (`mods/`), `ModShortcutHook`, `ModActionPipeline`, `CommandRegistry`, and panel/extension traits |
+| `crates/pede-ef-ui` | Hardware-accelerated IDE workspace, `View / Panels` 1-click placement & live screen previews, 4-side docking + OS pop-out windows, hot-reload JSON theming & image backgrounds, full-zoom multi-page & cross-page selection, Tables/Formulas/Codes/Shortcuts/Font Viewer panels, and N-Up/duplex Windows print engine |
 | `crates/pede-ef-app` | Single binary entrypoint (`pede-ef.exe`) supporting GUI file/theme flags and headless `--mcp` mode |
 
 ---
@@ -192,9 +195,9 @@ flowchart LR
 | `Ctrl + ]` / `Ctrl + [` | Bring selection Forward / Send Backward |
 | `Ctrl + A` / `Enter` | Select all objects / Edit selected text inline |
 | `Shift + 1` / `Shift + 0` | Zoom to Fit page / Reset Zoom to 100% |
-| `Del` | Delete selected object(s) |
+| `Del` / `Backspace` | Delete selected object(s) |
 | `Esc` | Cancel active drag/marquee/edit and deselect |
-| `V / H / M / T / B / R / I / K / S` | Tool switcher (Select, Pan, Measure, Edit Text, Text Box, Shape, Image, Link, Sign) |
+| `V / H / M / T / B / R / I / K / S` | Tool switcher (Select, Pan, Measure, Edit Text, Text Box, Shape, Image, Link, Sign) — customizable in **Shortcuts** panel |
 
 ---
 
@@ -246,24 +249,47 @@ cargo build --release -p pede-ef-app
 
 ### 3. Generate Portable Release Archives
 ```powershell
-.\scripts\package-release.ps1 -Version "0.3.0"
+.\scripts\package-release.ps1 -Version "0.4.0"
 ```
-This outputs `pede-ef-v0.3.0-windows-x64-portable-full.zip`, `pede-ef-v0.3.0-windows-x64-standalone-lite.zip`, `pede-ef-v0.3.0-windows-x64-mcp-agent-pack.zip`, and `SHA256SUMS.txt` into `dist/`.
+This outputs `pede-ef-v0.4.0-windows-x64-portable-full.zip`, `pede-ef-v0.4.0-windows-x64-standalone-lite.zip`, `pede-ef-v0.4.0-windows-x64-mcp-agent-pack.zip`, and `SHA256SUMS.txt` into `dist/`.
 
 ---
 
-## Customization: Themes & Mods
+## Customization: Themes, Mods & Shortcuts
 
-- **Hot-Reload Themes**: Built-in themes live in `themes/dark.json` and `themes/light.json`. Drop a custom JSON theme into `themes/` (or launch with `--theme my-theme.json`) to customize every color, spacing value, UI font family/size, and zoom curve — edits reload automatically while running.
-- **Modular Extensions**: Drop custom theme packs and action manifests into `mods/<id>/mod.json`. See [mods/README.md](mods/README.md).
-- **Layout Portability**: Arrange panels on any of the 4 dock edges or pop them into separate OS windows; your layout persists in `workspace_layout.json` next to `pede-ef.exe`.
+- **Hot-Reload Themes & Full Visual Styling**: Built-in themes live in `themes/dark.json` and `themes/light.json`. Drop a custom JSON theme into `themes/` (or customize live in **Preferences** -> Colors, Metrics, Opacity sliders, and Panel/Canvas Background Images with `Cover`/`Contain`/`Tile`/`Stretch` + scrim) — edits reload automatically while running.
+- **Drop-In Mods**: Drop folder mods (`mods/<id>/mod.json`) or single-file manifests (`mods/*.json`) into `mods/` to bundle JSON themes, panel background images, custom shortcut hooks (`ModShortcutHook`), and multi-step action pipelines (`ModActionPipeline`), with live `Rescan Mods` & enable/disable toggles in **Preferences**. See [mods/README.md](mods/README.md).
+- **Custom Keyboard Shortcuts**: Open **View / Panels -> Shortcuts** to rebind built-in actions, attach new key chords to commands or mod pipelines, check conflicts live, and save to `shortcuts.json`.
+- **Layout Portability & Placement Preview**: Hover any panel (active, tabbed, floating, or closed) inside **View / Panels** to highlight its rectangle on screen, click `L / R / T / B / C / Win` to set or move its dock edge/pop-out window (`display_prefs.json`), and persist custom splits in `workspace_layout.json`.
+
+---
+
+## Knowledge Graph & AI Contributor Guide
+
+To keep contributor & AI-agent onboarding fast and low-token, `pede-ef` ships a persistent `graphify` knowledge graph under [`graphify-out/`](graphify-out/GRAPH_REPORT.md):
+
+- **Human/Agent Entrypoints**:
+  - Browse community articles starting at [`graphify-out/wiki/index.md`](graphify-out/wiki/index.md).
+  - Open [`graphify-out/graph.html`](graphify-out/graph.html) directly in any browser for an interactive architecture map.
+  - Read [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and [`docs/MCP_AGENT_GUIDE.md`](docs/MCP_AGENT_GUIDE.md) before broad code searches.
+- **CLI Queries & Maintenance**:
+  ```powershell
+  graphify query "table extraction"
+  graphify god-nodes --top 10
+  graphify update .   # AST-only incremental refresh after editing source files
+  ```
 
 ---
 
 ## Contributing & License
 
-Contributions, bug reports, themes, and mods are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before opening a pull request.
+Public source — **anyone is welcome to inspect, learn from, test, fork for non-commercial projects, and contribute pull requests, themes, or mods!** Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before opening a pull request.
 
-- **AI-Assisted Development**: High-signal repository maps, invariants, and fast per-crate verification workflows live in [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [.github/copilot-instructions.md](.github/copilot-instructions.md), [.cursor/rules/pede-ef.mdc](.cursor/rules/pede-ef.mdc), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md).
+- **AI-Assisted Development**: High-signal repository maps, invariants, knowledge-graph commands, and fast per-crate verification workflows live in [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [.github/copilot-instructions.md](.github/copilot-instructions.md), [.cursor/rules/pede-ef.mdc](.cursor/rules/pede-ef.mdc), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/MCP_AGENT_GUIDE.md](docs/MCP_AGENT_GUIDE.md).
 
-Licensed under the [MIT License](LICENSE).
+### License (Non-Commercial Source-Available)
+
+Licensed under the [**PolyForm Noncommercial License 1.0.0**](LICENSE) (see also [NOTICE](NOTICE)):
+- **Permitted**: Personal, research, educational, charity, public-institution, and non-commercial use, modification, redistribution, and community contributions.
+- **Not Permitted**: Commercial use (use by a business or for commercial advantage/revenue) without a separate written commercial license from the copyright holder (`Yada912`).
+- By submitting a contribution (pull request, issue patch, theme, or mod), you agree that your contribution is licensed under these same terms.

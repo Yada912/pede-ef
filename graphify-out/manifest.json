@@ -1,0 +1,614 @@
+{
+  "Cargo.toml": {
+    "mtime": 1797579428.7869155,
+    "seen": 1797584010.7214444,
+    "ast_hash": "",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-app/Cargo.toml": {
+    "mtime": 1797584442.1252708,
+    "seen": 1797585107.1718924,
+    "ast_hash": "9817093e9c41785cec6fca4affebfb01",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-app/build.rs": {
+    "mtime": 1796657060.4098344,
+    "seen": 1797584010.7214444,
+    "ast_hash": "6349ed144064c2a2450e78b090f6505e",
+    "semantic_hash": "6349ed144064c2a2450e78b090f6505e"
+  },
+  "crates/pede-ef-app/src/main.rs": {
+    "mtime": 1796646027.9072547,
+    "seen": 1797584010.7214444,
+    "ast_hash": "37092eada8c5bc94e1ca23edd2a025c1",
+    "semantic_hash": "37092eada8c5bc94e1ca23edd2a025c1"
+  },
+  "crates/pede-ef-core/Cargo.toml": {
+    "mtime": 1797584442.5491316,
+    "seen": 1797585107.1728933,
+    "ast_hash": "8f4c841d76c2c1ba3293b67c0b2d647b",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-core/src/error.rs": {
+    "mtime": 1796641717.057846,
+    "seen": 1797584010.7214444,
+    "ast_hash": "7192414cb131d5b0302d4a4b77326c6e",
+    "semantic_hash": "7192414cb131d5b0302d4a4b77326c6e"
+  },
+  "crates/pede-ef-core/src/lib.rs": {
+    "mtime": 1796641895.1561346,
+    "seen": 1797584010.7214444,
+    "ast_hash": "f00b422e3036a5deb2d8b1e608b363c7",
+    "semantic_hash": "f00b422e3036a5deb2d8b1e608b363c7"
+  },
+  "crates/pede-ef-core/src/mmap_doc.rs": {
+    "mtime": 1796642448.4980562,
+    "seen": 1797584010.7214444,
+    "ast_hash": "4a5336be1e2d166f97d20a441f0b06b8",
+    "semantic_hash": "4a5336be1e2d166f97d20a441f0b06b8"
+  },
+  "crates/pede-ef-core/src/ops/codes.rs": {
+    "mtime": 1797579722.9808695,
+    "seen": 1797584010.7214444,
+    "ast_hash": "eeaeb397aaa53b99a3586aff1f91d5c6",
+    "semantic_hash": "eeaeb397aaa53b99a3586aff1f91d5c6"
+  },
+  "crates/pede-ef-core/src/ops/export.rs": {
+    "mtime": 1796642429.2029343,
+    "seen": 1797584010.7214444,
+    "ast_hash": "ed9dac5f9c23b88433a0eee43f9fd033",
+    "semantic_hash": "ed9dac5f9c23b88433a0eee43f9fd033"
+  },
+  "crates/pede-ef-core/src/ops/fonts.rs": {
+    "mtime": 1797579571.49213,
+    "seen": 1797584010.7214444,
+    "ast_hash": "093d7d3459bfe65ff355872df0c20683",
+    "semantic_hash": "093d7d3459bfe65ff355872df0c20683"
+  },
+  "crates/pede-ef-core/src/ops/formulas.rs": {
+    "mtime": 1797579539.9539285,
+    "seen": 1797584010.7214444,
+    "ast_hash": "68a787c77eed98e828b09b4c865e381a",
+    "semantic_hash": "68a787c77eed98e828b09b4c865e381a"
+  },
+  "crates/pede-ef-core/src/ops/fs_props.rs": {
+    "mtime": 1796810597.8601494,
+    "seen": 1797584010.7214444,
+    "ast_hash": "425f3f63efc1076e617954c9dc5c9380",
+    "semantic_hash": "425f3f63efc1076e617954c9dc5c9380"
+  },
+  "crates/pede-ef-core/src/ops/images.rs": {
+    "mtime": 1797220747.1065798,
+    "seen": 1797584010.7214444,
+    "ast_hash": "874bed0a0d1a22f6dcf92443dc277a30",
+    "semantic_hash": "874bed0a0d1a22f6dcf92443dc277a30"
+  },
+  "crates/pede-ef-core/src/ops/links.rs": {
+    "mtime": 1796642473.1405845,
+    "seen": 1797584010.7214444,
+    "ast_hash": "61501f90095a45b6abdcf7ddbc25ae4f",
+    "semantic_hash": "61501f90095a45b6abdcf7ddbc25ae4f"
+  },
+  "crates/pede-ef-core/src/ops/merge.rs": {
+    "mtime": 1796654236.6948502,
+    "seen": 1797584010.7214444,
+    "ast_hash": "fafce7a498e0e7ed95a990e9a79e7b0e",
+    "semantic_hash": "fafce7a498e0e7ed95a990e9a79e7b0e"
+  },
+  "crates/pede-ef-core/src/ops/metadata.rs": {
+    "mtime": 1796810413.6491027,
+    "seen": 1797584010.7214444,
+    "ast_hash": "ef8fe1a065f42935f54a8845028d5b7e",
+    "semantic_hash": "ef8fe1a065f42935f54a8845028d5b7e"
+  },
+  "crates/pede-ef-core/src/ops/mod.rs": {
+    "mtime": 1797579556.7107368,
+    "seen": 1797584010.7214444,
+    "ast_hash": "3fa0f8e486dd0318833e5e782396e0ee",
+    "semantic_hash": "3fa0f8e486dd0318833e5e782396e0ee"
+  },
+  "crates/pede-ef-core/src/ops/pages.rs": {
+    "mtime": 1796642501.943153,
+    "seen": 1797584010.7214444,
+    "ast_hash": "a509f25296d5ea88e63970b6d90c8457",
+    "semantic_hash": "a509f25296d5ea88e63970b6d90c8457"
+  },
+  "crates/pede-ef-core/src/ops/sign.rs": {
+    "mtime": 1796810413.970809,
+    "seen": 1797584010.7214444,
+    "ast_hash": "b2f94b3a0d93e7b64d396fbd3330a6f1",
+    "semantic_hash": "b2f94b3a0d93e7b64d396fbd3330a6f1"
+  },
+  "crates/pede-ef-core/src/ops/svg.rs": {
+    "mtime": 1796982923.7844489,
+    "seen": 1797584010.7214444,
+    "ast_hash": "04416f16328878bf2cfadc72eaaf0481",
+    "semantic_hash": "04416f16328878bf2cfadc72eaaf0481"
+  },
+  "crates/pede-ef-core/src/ops/tables.rs": {
+    "mtime": 1797583059.3352542,
+    "seen": 1797584010.7214444,
+    "ast_hash": "c2eca980977626545f6b8a30842f734c",
+    "semantic_hash": "c2eca980977626545f6b8a30842f734c"
+  },
+  "crates/pede-ef-core/src/ops/text.rs": {
+    "mtime": 1796645575.6650498,
+    "seen": 1797584010.7214444,
+    "ast_hash": "39acaeb42d194c0a963ab6ad91aefaef",
+    "semantic_hash": "39acaeb42d194c0a963ab6ad91aefaef"
+  },
+  "crates/pede-ef-core/src/ops/vectors.rs": {
+    "mtime": 1796641855.5909448,
+    "seen": 1797584010.7214444,
+    "ast_hash": "e7b1c4dfba106b9218a68e159609d5c7",
+    "semantic_hash": "e7b1c4dfba106b9218a68e159609d5c7"
+  },
+  "crates/pede-ef-core/src/ops/watermark.rs": {
+    "mtime": 1796810383.2574594,
+    "seen": 1797584010.7214444,
+    "ast_hash": "9a3c9ace8adcc7d32152393c77e65f98",
+    "semantic_hash": "9a3c9ace8adcc7d32152393c77e65f98"
+  },
+  "crates/pede-ef-core/src/project.rs": {
+    "mtime": 1796641717.139966,
+    "seen": 1797584010.7214444,
+    "ast_hash": "811f3df079cd8898b186441684eb5601",
+    "semantic_hash": "811f3df079cd8898b186441684eb5601"
+  },
+  "crates/pede-ef-core/src/undo.rs": {
+    "mtime": 1796641717.0825536,
+    "seen": 1797584010.7214444,
+    "ast_hash": "eba8e2cc4dc7b252a6078c896e8efb01",
+    "semantic_hash": "eba8e2cc4dc7b252a6078c896e8efb01"
+  },
+  "crates/pede-ef-core/tests/engine_tests.rs": {
+    "mtime": 1797222505.610677,
+    "seen": 1797584010.7214444,
+    "ast_hash": "a62bdb896c3475aa0735a6d968d05904",
+    "semantic_hash": "a62bdb896c3475aa0735a6d968d05904"
+  },
+  "crates/pede-ef-mcp/Cargo.toml": {
+    "mtime": 1797584442.8794827,
+    "seen": 1797585107.284142,
+    "ast_hash": "16690a00720148db2433bb929d2eeac7",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-mcp/src/lib.rs": {
+    "mtime": 1797584444.0358808,
+    "seen": 1797585107.284142,
+    "ast_hash": "bced5f0d0de0aa260ef89d81edec8706",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-mcp/tests/mcp_tests.rs": {
+    "mtime": 1797314658.336987,
+    "seen": 1797584010.7214444,
+    "ast_hash": "5c076ab9ef31a12f1216cfec43e9d5d0",
+    "semantic_hash": "5c076ab9ef31a12f1216cfec43e9d5d0"
+  },
+  "crates/pede-ef-plugin-api/Cargo.toml": {
+    "mtime": 1797584443.134434,
+    "seen": 1797585107.2861395,
+    "ast_hash": "ac920b6c63d9fc400a2eec96d86a0db7",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-plugin-api/src/commands.rs": {
+    "mtime": 1797579457.600063,
+    "seen": 1797584010.7214444,
+    "ast_hash": "e35776604ff2932fd47edd892974d471",
+    "semantic_hash": "e35776604ff2932fd47edd892974d471"
+  },
+  "crates/pede-ef-plugin-api/src/lib.rs": {
+    "mtime": 1797580446.8894138,
+    "seen": 1797584010.7214444,
+    "ast_hash": "916e97b2519241ce460220a681b23975",
+    "semantic_hash": "916e97b2519241ce460220a681b23975"
+  },
+  "crates/pede-ef-plugin-api/src/mod_manifest.rs": {
+    "mtime": 1797579430.016019,
+    "seen": 1797584010.7214444,
+    "ast_hash": "f80e858f4822bfdbdd8fa657f5e451e6",
+    "semantic_hash": "f80e858f4822bfdbdd8fa657f5e451e6"
+  },
+  "crates/pede-ef-plugin-api/src/theme.rs": {
+    "mtime": 1797579457.9480572,
+    "seen": 1797584010.7214444,
+    "ast_hash": "d7217a551f8d434dc5ed0fc5803f3e37",
+    "semantic_hash": "d7217a551f8d434dc5ed0fc5803f3e37"
+  },
+  "crates/pede-ef-plugin-api/tests/plugin_api_tests.rs": {
+    "mtime": 1797579459.7025437,
+    "seen": 1797584010.7214444,
+    "ast_hash": "6c22f236850c42e7ca9683e634b1beda",
+    "semantic_hash": "6c22f236850c42e7ca9683e634b1beda"
+  },
+  "crates/pede-ef-render/Cargo.toml": {
+    "mtime": 1797584443.4074547,
+    "seen": 1797585107.293892,
+    "ast_hash": "9918d0102c90f9b6c77bf10cf1f6bb95",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-render/src/cache.rs": {
+    "mtime": 1796641980.6724877,
+    "seen": 1797584010.7214444,
+    "ast_hash": "f326c79c2edf84dd6786608f988ab55c",
+    "semantic_hash": "f326c79c2edf84dd6786608f988ab55c"
+  },
+  "crates/pede-ef-render/src/fallback.rs": {
+    "mtime": 1796641980.7329278,
+    "seen": 1797584010.7214444,
+    "ast_hash": "baede684d3d5d465199c859e44d74603",
+    "semantic_hash": "baede684d3d5d465199c859e44d74603"
+  },
+  "crates/pede-ef-render/src/glyph_atlas.rs": {
+    "mtime": 1797261281.6201587,
+    "seen": 1797584010.7214444,
+    "ast_hash": "ce62c0b5a945bad56b289f41d0306843",
+    "semantic_hash": "ce62c0b5a945bad56b289f41d0306843"
+  },
+  "crates/pede-ef-render/src/glyph_font.rs": {
+    "mtime": 1797261281.2299347,
+    "seen": 1797584010.7214444,
+    "ast_hash": "06e1865b340c9b1460ea3f87db04ed47",
+    "semantic_hash": "06e1865b340c9b1460ea3f87db04ed47"
+  },
+  "crates/pede-ef-render/src/lib.rs": {
+    "mtime": 1797261227.8459847,
+    "seen": 1797584010.7214444,
+    "ast_hash": "a01fd0c655bdda9370770d3822c66ee2",
+    "semantic_hash": "a01fd0c655bdda9370770d3822c66ee2"
+  },
+  "crates/pede-ef-render/src/ocr.rs": {
+    "mtime": 1797261305.2246842,
+    "seen": 1797584010.7214444,
+    "ast_hash": "d4bec25a3edc3ecb1f2e3836ae2396a6",
+    "semantic_hash": "d4bec25a3edc3ecb1f2e3836ae2396a6"
+  },
+  "crates/pede-ef-render/src/worker.rs": {
+    "mtime": 1796655886.8621314,
+    "seen": 1797584010.7214444,
+    "ast_hash": "ab38ed64ae2ce44b1ac2b583532cd794",
+    "semantic_hash": "ab38ed64ae2ce44b1ac2b583532cd794"
+  },
+  "crates/pede-ef-render/tests/render_tests.rs": {
+    "mtime": 1797261557.9256482,
+    "seen": 1797584010.7214444,
+    "ast_hash": "d257d46d08f5f80b2786f0921c221e45",
+    "semantic_hash": "d257d46d08f5f80b2786f0921c221e45"
+  },
+  "crates/pede-ef-ui/Cargo.toml": {
+    "mtime": 1797584443.7549903,
+    "seen": 1797585107.303453,
+    "ast_hash": "81d1e613c00275fa31ab823468000288",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-ui/src/app.rs": {
+    "mtime": 1797583156.804602,
+    "seen": 1797584010.7214444,
+    "ast_hash": "94822d496bb2bd387343f95e0acb2636",
+    "semantic_hash": "94822d496bb2bd387343f95e0acb2636"
+  },
+  "crates/pede-ef-ui/src/branding.rs": {
+    "mtime": 1796655375.256482,
+    "seen": 1797584010.7214444,
+    "ast_hash": "334661ffa481007c597b6943d8c6f199",
+    "semantic_hash": "334661ffa481007c597b6943d8c6f199"
+  },
+  "crates/pede-ef-ui/src/canvas.rs": {
+    "mtime": 1797580458.2468274,
+    "seen": 1797584010.7214444,
+    "ast_hash": "da97da767f97cfd246774d57b657d0d1",
+    "semantic_hash": "da97da767f97cfd246774d57b657d0d1"
+  },
+  "crates/pede-ef-ui/src/icons.rs": {
+    "mtime": 1797579675.5610514,
+    "seen": 1797584010.7214444,
+    "ast_hash": "474227bc4fdd5d9b7768ee2599b7e420",
+    "semantic_hash": "474227bc4fdd5d9b7768ee2599b7e420"
+  },
+  "crates/pede-ef-ui/src/layout.rs": {
+    "mtime": 1797583132.3685439,
+    "seen": 1797584010.7214444,
+    "ast_hash": "f1f3827f2a0f4be7c9eaedf23a326891",
+    "semantic_hash": "f1f3827f2a0f4be7c9eaedf23a326891"
+  },
+  "crates/pede-ef-ui/src/lib.rs": {
+    "mtime": 1797579676.937554,
+    "seen": 1797584010.7214444,
+    "ast_hash": "02b7cdcd3eb5211249295983cf9aa3b7",
+    "semantic_hash": "02b7cdcd3eb5211249295983cf9aa3b7"
+  },
+  "crates/pede-ef-ui/src/panels/clipboard_history.rs": {
+    "mtime": 1797221988.6078362,
+    "seen": 1797584010.7214444,
+    "ast_hash": "6f14f5182589780cfa10b2fb54f24189",
+    "semantic_hash": "6f14f5182589780cfa10b2fb54f24189"
+  },
+  "crates/pede-ef-ui/src/panels/codes.rs": {
+    "mtime": 1797580111.465684,
+    "seen": 1797584010.7214444,
+    "ast_hash": "9f2b2b7883425c5b5f16f65512777834",
+    "semantic_hash": "9f2b2b7883425c5b5f16f65512777834"
+  },
+  "crates/pede-ef-ui/src/panels/console_settings.rs": {
+    "mtime": 1797580450.4160051,
+    "seen": 1797584010.7214444,
+    "ast_hash": "1bdb91fdad9772a27ffec9540c27dab2",
+    "semantic_hash": "1bdb91fdad9772a27ffec9540c27dab2"
+  },
+  "crates/pede-ef-ui/src/panels/find_replace.rs": {
+    "mtime": 1797580448.7591493,
+    "seen": 1797584010.7214444,
+    "ast_hash": "7deace986aaa4df9a33c1083b83b004b",
+    "semantic_hash": "7deace986aaa4df9a33c1083b83b004b"
+  },
+  "crates/pede-ef-ui/src/panels/fonts_links_sign_meta.rs": {
+    "mtime": 1797580449.676992,
+    "seen": 1797584010.7214444,
+    "ast_hash": "8d6aeca5930ceca81c5e4c5f5be59caf",
+    "semantic_hash": "8d6aeca5930ceca81c5e4c5f5be59caf"
+  },
+  "crates/pede-ef-ui/src/panels/formulas.rs": {
+    "mtime": 1797580449.2916868,
+    "seen": 1797584010.7214444,
+    "ast_hash": "2641c5c690d2cfee3ad7d24cab720524",
+    "semantic_hash": "2641c5c690d2cfee3ad7d24cab720524"
+  },
+  "crates/pede-ef-ui/src/panels/guide_about.rs": {
+    "mtime": 1797584444.3382902,
+    "seen": 1797585107.3167145,
+    "ast_hash": "097c2a33cb62a3733b04532832ed60ef",
+    "semantic_hash": ""
+  },
+  "crates/pede-ef-ui/src/panels/inspector_objects.rs": {
+    "mtime": 1797261305.526634,
+    "seen": 1797584010.7224572,
+    "ast_hash": "33d3279fc202d330a7ef56f8a0e7f435",
+    "semantic_hash": "33d3279fc202d330a7ef56f8a0e7f435"
+  },
+  "crates/pede-ef-ui/src/panels/layers.rs": {
+    "mtime": 1797261400.3532794,
+    "seen": 1797584010.7224572,
+    "ast_hash": "8222d6ecceb2e39d23bae91b995868d6",
+    "semantic_hash": "8222d6ecceb2e39d23bae91b995868d6"
+  },
+  "crates/pede-ef-ui/src/panels/mcp_guide.rs": {
+    "mtime": 1797579759.4876068,
+    "seen": 1797584010.7224572,
+    "ast_hash": "40386f290ca515401a6c0f2410e20091",
+    "semantic_hash": "40386f290ca515401a6c0f2410e20091"
+  },
+  "crates/pede-ef-ui/src/panels/measurements.rs": {
+    "mtime": 1797580352.5033958,
+    "seen": 1797584010.7224572,
+    "ast_hash": "bad5851bd4ace62a73188ab858395931",
+    "semantic_hash": "bad5851bd4ace62a73188ab858395931"
+  },
+  "crates/pede-ef-ui/src/panels/mod.rs": {
+    "mtime": 1797580112.0701056,
+    "seen": 1797584010.7224572,
+    "ast_hash": "d662c5678577ad8cccac8c29219bf5c4",
+    "semantic_hash": "d662c5678577ad8cccac8c29219bf5c4"
+  },
+  "crates/pede-ef-ui/src/panels/pages.rs": {
+    "mtime": 1797221986.2903845,
+    "seen": 1797584010.7224572,
+    "ast_hash": "388ef4f88f6813fd68361166f9a652af",
+    "semantic_hash": "388ef4f88f6813fd68361166f9a652af"
+  },
+  "crates/pede-ef-ui/src/panels/shortcuts.rs": {
+    "mtime": 1797580450.023984,
+    "seen": 1797584010.7224572,
+    "ast_hash": "3c826982f6e5d942a51aee374b58e066",
+    "semantic_hash": "3c826982f6e5d942a51aee374b58e066"
+  },
+  "crates/pede-ef-ui/src/panels/tables.rs": {
+    "mtime": 1797583085.195471,
+    "seen": 1797584010.7224572,
+    "ast_hash": "13ff0d57bbe0ab4c20bc3517c3f7cb0d",
+    "semantic_hash": "13ff0d57bbe0ab4c20bc3517c3f7cb0d"
+  },
+  "crates/pede-ef-ui/src/panels/toolbar.rs": {
+    "mtime": 1797580214.095012,
+    "seen": 1797584010.7224572,
+    "ast_hash": "b05fd36b88ceb9f9d72342466fc74565",
+    "semantic_hash": "b05fd36b88ceb9f9d72342466fc74565"
+  },
+  "crates/pede-ef-ui/src/print.rs": {
+    "mtime": 1797221180.2519548,
+    "seen": 1797584010.7224572,
+    "ast_hash": "668192323bb338675c40f812d2c01ae0",
+    "semantic_hash": "668192323bb338675c40f812d2c01ae0"
+  },
+  "crates/pede-ef-ui/src/shortcuts.rs": {
+    "mtime": 1797579676.3562503,
+    "seen": 1797584010.7224572,
+    "ast_hash": "1bc1e0c74fcd09a90ef8700ab466f9b4",
+    "semantic_hash": "1bc1e0c74fcd09a90ef8700ab466f9b4"
+  },
+  "crates/pede-ef-ui/src/state.rs": {
+    "mtime": 1797583044.5118654,
+    "seen": 1797584010.7224572,
+    "ast_hash": "2feb27b4e0bc06542f9cfb6c39e21628",
+    "semantic_hash": "2feb27b4e0bc06542f9cfb6c39e21628"
+  },
+  "crates/pede-ef-ui/src/theme.rs": {
+    "mtime": 1797579723.286913,
+    "seen": 1797584010.7224572,
+    "ast_hash": "1373dbb2a4db7380d3c4011add456a23",
+    "semantic_hash": "1373dbb2a4db7380d3c4011add456a23"
+  },
+  "crates/pede-ef-ui/src/watermark.rs": {
+    "mtime": 1796810935.7686603,
+    "seen": 1797584010.7224572,
+    "ast_hash": "3a73fd958a8b2c407d6fefb45cc2e4b8",
+    "semantic_hash": "3a73fd958a8b2c407d6fefb45cc2e4b8"
+  },
+  "crates/pede-ef-ui/src/widgets.rs": {
+    "mtime": 1797579675.9737663,
+    "seen": 1797584010.7224572,
+    "ast_hash": "ffc550fc29e47cde2ef85b92d2bc412c",
+    "semantic_hash": "ffc550fc29e47cde2ef85b92d2bc412c"
+  },
+  "mods/midnight-glass/midnight-glass.json": {
+    "mtime": 1797579458.604584,
+    "seen": 1797584010.7224572,
+    "ast_hash": "7a59ee9fc66d7ac6776084c3619492cd",
+    "semantic_hash": "7a59ee9fc66d7ac6776084c3619492cd"
+  },
+  "mods/midnight-glass/mod.json": {
+    "mtime": 1797579458.2823389,
+    "seen": 1797584010.7224572,
+    "ast_hash": "03ec0f7771c6cadf1cf505e8f15d8159",
+    "semantic_hash": "03ec0f7771c6cadf1cf505e8f15d8159"
+  },
+  "mods/quick-workflows/mod.json": {
+    "mtime": 1797579458.9771883,
+    "seen": 1797584010.7224572,
+    "ast_hash": "8df0274edc135ff3e01d0683baabd249",
+    "semantic_hash": "8df0274edc135ff3e01d0683baabd249"
+  },
+  "scripts/fetch-pdfium.ps1": {
+    "mtime": 1796640903.3781638,
+    "seen": 1797584010.7224572,
+    "ast_hash": "f87ea62b58afa4be47ca1090035e5f70",
+    "semantic_hash": "f87ea62b58afa4be47ca1090035e5f70"
+  },
+  "scripts/package-release.ps1": {
+    "mtime": 1797584444.6584542,
+    "seen": 1797585107.3468106,
+    "ast_hash": "881933b9da8d1b08ae3accf6aa7a077f",
+    "semantic_hash": ""
+  },
+  "themes/dark.json": {
+    "mtime": 1796641052.5782914,
+    "seen": 1797584010.7224572,
+    "ast_hash": "f5823036313f9717b93797d3fca47551",
+    "semantic_hash": "f5823036313f9717b93797d3fca47551"
+  },
+  "themes/light.json": {
+    "mtime": 1796641052.5938792,
+    "seen": 1797584010.7224572,
+    "ast_hash": "21f29dbb603f2c06d2515b12c67d79de",
+    "semantic_hash": "21f29dbb603f2c06d2515b12c67d79de"
+  },
+  "AGENTS.md": {
+    "mtime": 1797584483.2239995,
+    "seen": 1797585107.3478057,
+    "ast_hash": "e4b2f428dc653a2d095b96bb1890c745",
+    "semantic_hash": ""
+  },
+  "docs/ARCHITECTURE.md": {
+    "mtime": 1797583238.350286,
+    "seen": 1797584010.7224572,
+    "ast_hash": "170f158689526ef8cecf62fd858256db",
+    "semantic_hash": "170f158689526ef8cecf62fd858256db"
+  },
+  "docs/MCP_AGENT_GUIDE.md": {
+    "mtime": 1797223750.9751406,
+    "seen": 1797584010.7224572,
+    "ast_hash": "82eea70876524ea52e55bb47e8cbbf90",
+    "semantic_hash": "82eea70876524ea52e55bb47e8cbbf90"
+  },
+  "mods/README.md": {
+    "mtime": 1797579459.3624606,
+    "seen": 1797584010.7224572,
+    "ast_hash": "9600f072df6b0ff53b11cc6660546f6a",
+    "semantic_hash": "9600f072df6b0ff53b11cc6660546f6a"
+  },
+  ".github/ISSUE_TEMPLATE/bug_report.md": {
+    "mtime": 1796657090.054543,
+    "seen": 1797585107.3478057,
+    "ast_hash": "fed9eaac4754c86410da8d56b032ffcd",
+    "semantic_hash": ""
+  },
+  ".github/ISSUE_TEMPLATE/feature_request.md": {
+    "mtime": 1796657090.1730373,
+    "seen": 1797585107.3478057,
+    "ast_hash": "26451296e67433c2b1fac7bd04f663e9",
+    "semantic_hash": ""
+  },
+  ".github/PULL_REQUEST_TEMPLATE.md": {
+    "mtime": 1797223751.7042723,
+    "seen": 1797585107.3478057,
+    "ast_hash": "6bab1968fb5537d02e975c6aacb3c683",
+    "semantic_hash": ""
+  },
+  ".github/copilot-instructions.md": {
+    "mtime": 1797583220.5241282,
+    "seen": 1797585107.3478057,
+    "ast_hash": "dd5f83e9a54acc1636863390de9e4d18",
+    "semantic_hash": ""
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1796657090.5596395,
+    "seen": 1797585107.3478057,
+    "ast_hash": "c660ec1d0d25189ce0e1561da621853e",
+    "semantic_hash": ""
+  },
+  ".github/workflows/release.yml": {
+    "mtime": 1796657090.6303117,
+    "seen": 1797585107.3478057,
+    "ast_hash": "0d9bbb5969cfa20bef4f7ab73eee52ef",
+    "semantic_hash": ""
+  },
+  "CHANGELOG.md": {
+    "mtime": 1797584482.3854783,
+    "seen": 1797585107.3478057,
+    "ast_hash": "c1882cda03b4425e3be370d504f3b0fd",
+    "semantic_hash": ""
+  },
+  "CLAUDE.md": {
+    "mtime": 1797583220.2348084,
+    "seen": 1797585107.3478057,
+    "ast_hash": "1babf603c375393cf584ba61fedbe3f8",
+    "semantic_hash": ""
+  },
+  "CONTRIBUTING.md": {
+    "mtime": 1797584482.9222398,
+    "seen": 1797585107.3478057,
+    "ast_hash": "8cca14e29636e833dd7bab910b9916bb",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1797584482.6515872,
+    "seen": 1797585107.3478057,
+    "ast_hash": "c82600757384b08b210ad8e246454181",
+    "semantic_hash": ""
+  },
+  "SECURITY.md": {
+    "mtime": 1796657075.385389,
+    "seen": 1797585107.3478057,
+    "ast_hash": "8be141d71d5a108a5d47d77fd9c8fd06",
+    "semantic_hash": ""
+  },
+  "PeDe-eF logo.svg": {
+    "mtime": 1796654709.0242555,
+    "seen": 1797585107.3508065,
+    "ast_hash": "ab74c16b0a803c10f38c91350f5efef7",
+    "semantic_hash": ""
+  },
+  "assets/app_icon.png": {
+    "mtime": 1796655314.3945377,
+    "seen": 1797585107.3508065,
+    "ast_hash": "4a98a2f60ff468a551571a47bed280c5",
+    "semantic_hash": ""
+  },
+  "assets/logo_full.png": {
+    "mtime": 1796655314.373514,
+    "seen": 1797585107.3508065,
+    "ast_hash": "3869aa148820ef14260ca603d22a3602",
+    "semantic_hash": ""
+  },
+  "assets/logotype_small.png": {
+    "mtime": 1796655304.3219776,
+    "seen": 1797585107.3508065,
+    "ast_hash": "626f94cdbe45b3fc5eab78220c847516",
+    "semantic_hash": ""
+  },
+  "pede-ef small lgotype.svg": {
+    "mtime": 1796654788.170571,
+    "seen": 1797585107.3508065,
+    "ast_hash": "f599dfd25dd9bd6bc14e4aef16de7f88",
+    "semantic_hash": ""
+  }
+}

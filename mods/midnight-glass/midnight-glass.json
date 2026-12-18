@@ -1,0 +1,64 @@
+{
+  "name": "Midnight Glass",
+  "mode": "Dark",
+  "colors": {
+    "canvas_bg": "#0B0E14",
+    "panel_bg": "#111622EB",
+    "surface_bg": "#171E2CE6",
+    "surface_alt": "#1E283BE6",
+    "toolbar_bg": "#0F141FF0",
+    "border": "#2A354D",
+    "border_strong": "#3B4A6B",
+    "text_primary": "#E7ECF6",
+    "text_muted": "#93A1BD",
+    "accent": "#38BDF8",
+    "accent_hover": "#60CDFA",
+    "selection_fill": "#38BDF833",
+    "selection_stroke": "#38BDF8",
+    "danger": "#EF4444",
+    "warning": "#F59E0B",
+    "success": "#22C55E",
+    "hover_fill": "#26334D",
+    "header_bg": "#131A28F0",
+    "tab_active_bg": "#1C263B",
+    "tab_inactive_bg": "#111724",
+    "ruler_bg": "#0E131D",
+    "ruler_fg": "#9AA8C7",
+    "danger_hover": "#DC2626"
+  },
+  "metrics": {
+    "rounding": 6.0,
+    "border_width": 1.0,
+    "spacing": 6.0,
+    "toolbar_height": 34.0,
+    "panel_padding": 8.0,
+    "button_rounding": 5.0,
+    "card_rounding": 7.0,
+    "window_rounding": 8.0,
+    "item_spacing_y": 5.0,
+    "section_gap": 8.0,
+    "tab_bar_height": 24.0,
+    "hover_brightness": 0.18
+  },
+  "typography": {
+    "ui_font_family": "Segoe UI",
+    "mono_font_family": "Consolas",
+    "ui_font_size": 13.0,
+    "mono_font_size": 12.0,
+    "custom_font_path": null
+  },
+  "zoom": {
+    "default_zoom": 1.0,
+    "min_zoom": 0.1,
+    "max_zoom": 8.0,
+    "step_factor": 1.15,
+    "wheel_sensitivity": 1.0
+  },
+  "opacity": {
+    "panel_bg_alpha": 0.92,
+    "surface_alpha": 0.90,
+    "toolbar_alpha": 0.94,
+    "window_alpha": 0.95,
+    "tab_bar_alpha": 0.92
+  }
+}

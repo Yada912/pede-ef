@@ -1,0 +1,13 @@
+{
+  "id": "midnight-glass",
+  "name": "Midnight Glass Theme Pack",
+  "version": "1.0.0",
+  "author": "pede-ef",
+  "description": "Adds the Midnight Glass translucent dark theme with subtle panel transparency.",
+  "themes": ["midnight-glass.json"],
+  "tools": [],
+  "panels": [],
+  "shortcuts": [],
+  "actions": [],
+  "enabled_by_default": true
+}

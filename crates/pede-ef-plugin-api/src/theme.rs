@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
@@ -53,6 +54,37 @@ pub fn parse_hex_color(s: &str) -> Result<Rgba8, ThemeError> {
     }
 }
 
+fn default_button_rounding() -> f32 {
+    4.0
+}
+fn default_card_rounding() -> f32 {
+    6.0
+}
+fn default_window_rounding() -> f32 {
+    6.0
+}
+fn default_item_spacing_y() -> f32 {
+    5.0
+}
+fn default_section_gap() -> f32 {
+    8.0
+}
+fn default_tab_bar_height() -> f32 {
+    24.0
+}
+fn default_hover_brightness() -> f32 {
+    0.16
+}
+fn default_alpha_one() -> f32 {
+    1.0
+}
+fn default_bg_image_opacity() -> f32 {
+    0.22
+}
+fn default_scrim_opacity() -> f32 {
+    0.55
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThemeColors {
     pub canvas_bg: String,
@@ -71,6 +103,20 @@ pub struct ThemeColors {
     pub danger: String,
     pub warning: String,
     pub success: String,
+    #[serde(default)]
+    pub hover_fill: String,
+    #[serde(default)]
+    pub header_bg: String,
+    #[serde(default)]
+    pub tab_active_bg: String,
+    #[serde(default)]
+    pub tab_inactive_bg: String,
+    #[serde(default)]
+    pub ruler_bg: String,
+    #[serde(default)]
+    pub ruler_fg: String,
+    #[serde(default)]
+    pub danger_hover: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -80,6 +126,95 @@ pub struct ThemeMetrics {
     pub spacing: f32,
     pub toolbar_height: f32,
     pub panel_padding: f32,
+    #[serde(default = "default_button_rounding")]
+    pub button_rounding: f32,
+    #[serde(default = "default_card_rounding")]
+    pub card_rounding: f32,
+    #[serde(default = "default_window_rounding")]
+    pub window_rounding: f32,
+    #[serde(default = "default_item_spacing_y")]
+    pub item_spacing_y: f32,
+    #[serde(default = "default_section_gap")]
+    pub section_gap: f32,
+    #[serde(default = "default_tab_bar_height")]
+    pub tab_bar_height: f32,
+    #[serde(default = "default_hover_brightness")]
+    pub hover_brightness: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThemeOpacity {
+    #[serde(default = "default_alpha_one")]
+    pub panel_bg_alpha: f32,
+    #[serde(default = "default_alpha_one")]
+    pub surface_alpha: f32,
+    #[serde(default = "default_alpha_one")]
+    pub toolbar_alpha: f32,
+    #[serde(default = "default_alpha_one")]
+    pub window_alpha: f32,
+    #[serde(default = "default_alpha_one")]
+    pub tab_bar_alpha: f32,
+}
+
+impl Default for ThemeOpacity {
+    fn default() -> Self {
+        Self {
+            panel_bg_alpha: 1.0,
+            surface_alpha: 1.0,
+            toolbar_alpha: 1.0,
+            window_alpha: 1.0,
+            tab_bar_alpha: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BackgroundFit {
+    #[default]
+    Cover,
+    Contain,
+    Tile,
+    Stretch,
+}
+
+impl BackgroundFit {
+    pub fn label(self) -> &'static str {
+        match self {
+            BackgroundFit::Cover => "Cover",
+            BackgroundFit::Contain => "Contain",
+            BackgroundFit::Tile => "Tile",
+            BackgroundFit::Stretch => "Stretch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThemeBackgrounds {
+    #[serde(default)]
+    pub global_panel_image: Option<String>,
+    #[serde(default)]
+    pub canvas_image: Option<String>,
+    #[serde(default)]
+    pub per_panel_images: BTreeMap<String, String>,
+    #[serde(default = "default_bg_image_opacity")]
+    pub image_opacity: f32,
+    #[serde(default = "default_scrim_opacity")]
+    pub scrim_opacity: f32,
+    #[serde(default)]
+    pub fit: BackgroundFit,
+}
+
+impl Default for ThemeBackgrounds {
+    fn default() -> Self {
+        Self {
+            global_panel_image: None,
+            canvas_image: None,
+            per_panel_images: BTreeMap::new(),
+            image_opacity: 0.22,
+            scrim_opacity: 0.55,
+            fit: BackgroundFit::Cover,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -108,6 +243,10 @@ pub struct ThemeSpec {
     pub metrics: ThemeMetrics,
     pub typography: ThemeTypography,
     pub zoom: ThemeZoom,
+    #[serde(default)]
+    pub opacity: ThemeOpacity,
+    #[serde(default)]
+    pub backgrounds: ThemeBackgrounds,
 }
 
 impl ThemeSpec {
@@ -144,6 +283,19 @@ impl ThemeSpec {
             &self.colors.success,
         ] {
             parse_hex_color(color)?;
+        }
+        for opt in [
+            &self.colors.hover_fill,
+            &self.colors.header_bg,
+            &self.colors.tab_active_bg,
+            &self.colors.tab_inactive_bg,
+            &self.colors.ruler_bg,
+            &self.colors.ruler_fg,
+            &self.colors.danger_hover,
+        ] {
+            if !opt.trim().is_empty() {
+                parse_hex_color(opt)?;
+            }
         }
         Ok(())
     }

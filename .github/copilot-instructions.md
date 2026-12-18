@@ -1,6 +1,6 @@
 # GitHub Copilot Instructions — pede-ef
 
-Start with [AGENTS.md](../AGENTS.md) and [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) for the full 6-crate map (`plugin-api`, `core`, `render`, `mcp`, `ui`, `app`), extension checklists, and runtime invariants.
+Start with [AGENTS.md](../AGENTS.md) and [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) for the full 6-crate map (`plugin-api`, `core`, `render`, `mcp`, `ui`, `app`), extension checklists, and runtime invariants. Prefer querying the knowledge graph (`graphify-out/wiki/index.md` or `graphify query "<question>"`) over broad file scans, and run `graphify update .` after code edits.
 
 ## Build & Verification (Windows MSVC & GNU)
 - Run fast per-crate checks while iterating: `cargo test -p <crate>` (e.g. `pede-ef-core`, `pede-ef-render`, `pede-ef-mcp`, `pede-ef-ui --lib`).

@@ -1,0 +1,46 @@
+{
+  "id": "quick-workflows",
+  "name": "Quick Productivity Workflows",
+  "version": "1.0.0",
+  "author": "pede-ef",
+  "description": "Adds one-click multi-step workspace workflows for tables, formulas, and code scanning.",
+  "themes": [],
+  "tools": [],
+  "panels": [],
+  "shortcuts": [
+    {
+      "key": "Ctrl+Shift+T",
+      "command": "focus_tables",
+      "label": "Open Tables & Sheets"
+    },
+    {
+      "key": "Ctrl+Shift+M",
+      "command": "focus_formulas",
+      "label": "Open Formulas"
+    }
+  ],
+  "actions": [
+    {
+      "id": "mod_extract_tables_flow",
+      "label": "Open Table Extractor Workspace",
+      "description": "Switch to Box Table Extract tool and focus the Tables & Sheets panel",
+      "steps": ["tool_box_table", "focus_tables"],
+      "shortcut": "Ctrl+Shift+T"
+    },
+    {
+      "id": "mod_formula_studio_flow",
+      "label": "Open Formula Extractor Workspace",
+      "description": "Switch to Box Formula Extract tool and focus the Formulas panel",
+      "steps": ["tool_box_formula", "focus_formulas"],
+      "shortcut": "Ctrl+Shift+M"
+    },
+    {
+      "id": "mod_code_popout_flow",
+      "label": "Open QR & Barcode Window",
+      "description": "Launch the QR & Barcodes window and activate Box Code Scan",
+      "steps": ["focus_codes", "tool_box_code"],
+      "shortcut": null
+    }
+  ],
+  "enabled_by_default": true
+}

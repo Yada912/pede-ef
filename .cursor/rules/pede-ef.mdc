@@ -5,7 +5,7 @@ alwaysApply: true
 
 # pede-ef Agent Context
 
-Read `AGENTS.md` (and `docs/ARCHITECTURE.md` / `docs/MCP_AGENT_GUIDE.md` when touching engine/MCP) before broad searches.
+Read `AGENTS.md` (and `docs/ARCHITECTURE.md` / `docs/MCP_AGENT_GUIDE.md` when touching engine/MCP) before broad searches. Query `graphify-out/wiki/index.md` or `graphify query "<question>"` first when `graphify-out/graph.json` exists, and run `graphify update .` after modifying code files.
 
 - **Crate graph**: `pede-ef-app` -> (`pede-ef-ui`, `pede-ef-mcp`); `ui` -> (`render`, `core`, `plugin-api`); `mcp` -> (`render`, `core`); `render` -> `core`.
 - **Fast tests**: Run `cargo test -p pede-ef-core`, `cargo test -p pede-ef-render`, `cargo test -p pede-ef-mcp`, or `cargo test -p pede-ef-ui --lib` while iterating, then `cargo test --workspace --locked` with 0 warnings before finishing.

@@ -1,8 +1,11 @@
 use crate::branding::show_full_logo;
 use crate::canvas::copy_text_to_clipboard;
+use crate::icons::{danger_icon_button, small_icon_button, IconKind};
 use crate::state::{detect_monitor_physical_ppi, AppState, RulerUnit};
+use crate::theme::{optional_color32, to_color32};
+use crate::widgets::panel_section_card;
 use eframe::egui;
-use pede_ef_plugin_api::ThemeSpec;
+use pede_ef_plugin_api::{BackgroundFit, PanelId, ThemeSpec};
 
 pub fn show_console_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let stats = state.render_cache.stats();
@@ -39,7 +42,7 @@ pub fn show_console_panel(ui: &mut egui::Ui, state: &mut AppState) {
             copy_text_to_clipboard(state, &snippet, "MCP JSON config");
         }
         if ui.small_button("Open MCP Guide").clicked() {
-            state.focus_panel(pede_ef_plugin_api::PanelId::Mcp);
+            state.focus_panel(PanelId::Mcp);
         }
     });
     ui.separator();
@@ -50,9 +53,29 @@ pub fn show_console_panel(ui: &mut egui::Ui, state: &mut AppState) {
     });
 }
 
+fn edit_hex_color(ui: &mut egui::Ui, label: &str, hex: &mut String, fallback: &str) {
+    ui.label(label);
+    let fb = to_color32(fallback);
+    let mut c32 = optional_color32(hex, fb);
+    let mut rgba = [c32.r(), c32.g(), c32.b(), c32.a()];
+    ui.horizontal(|ui| {
+        if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
+            c32 = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+            if c32.a() == 255 {
+                *hex = format!("#{:02X}{:02X}{:02X}", c32.r(), c32.g(), c32.b());
+            } else {
+                *hex = format!("#{:02X}{:02X}{:02X}{:02X}", c32.r(), c32.g(), c32.b(), c32.a());
+            }
+        }
+        ui.add(egui::TextEdit::singleline(hex).desired_width(82.0));
+    });
+    ui.end_row();
+}
+
 pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.strong("Theme (JSON)");
+    let accent = to_color32(&state.theme.active.colors.accent);
+
+    panel_section_card(ui, "Theme Presets (JSON)", |ui| {
         let cur_name = state.theme.active.name.clone();
         let themes: Vec<(String, std::path::PathBuf)> = state
             .theme
@@ -70,27 +93,33 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
                             if let Ok(loaded) = ThemeSpec::load_from_file(path) {
                                 state.theme.active = loaded;
                                 state.theme.active_path = Some(path.clone());
+                                state.theme.clear_bg_texture_cache();
                             } else if label.contains("Dark") {
                                 state.theme.active = ThemeSpec::default_dark();
                                 state.theme.active_path = None;
+                                state.theme.clear_bg_texture_cache();
                             } else if label.contains("Light") {
                                 state.theme.active = ThemeSpec::default_light();
                                 state.theme.active_path = None;
+                                state.theme.clear_bg_texture_cache();
                             }
                         }
                     }
                 });
             if ui.button("Dark").clicked() {
                 state.theme.active = ThemeSpec::default_dark();
+                state.theme.clear_bg_texture_cache();
             }
             if ui.button("Light").clicked() {
                 state.theme.active = ThemeSpec::default_light();
+                state.theme.clear_bg_texture_cache();
             }
             if ui.button("Load JSON...").clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
                     if let Ok(t) = ThemeSpec::load_from_file(&p) {
                         state.theme.active = t;
                         state.theme.active_path = Some(p);
+                        state.theme.clear_bg_texture_cache();
                     }
                 }
             }
@@ -101,13 +130,210 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     .save_file()
                 {
                     let _ = state.theme.active.save_to_file(&p);
+                    state.log(format!("Saved theme to {}", p.display()));
                 }
             }
         });
+    });
 
-        ui.separator();
-        ui.strong("Typography & Font Customization");
-        egui::Grid::new("font_prefs").num_columns(2).show(ui, |ui| {
+    panel_section_card(ui, "Transparency & Glass Opacity", |ui| {
+        egui::Grid::new("opacity_prefs_grid").num_columns(2).show(ui, |ui| {
+            ui.label("Panel Background Alpha:");
+            ui.add(egui::Slider::new(&mut state.theme.active.opacity.panel_bg_alpha, 0.25..=1.0));
+            ui.end_row();
+            ui.label("Section Card Surface Alpha:");
+            ui.add(egui::Slider::new(&mut state.theme.active.opacity.surface_alpha, 0.25..=1.0));
+            ui.end_row();
+            ui.label("Menu / Toolbar Alpha:");
+            ui.add(egui::Slider::new(&mut state.theme.active.opacity.toolbar_alpha, 0.25..=1.0));
+            ui.end_row();
+            ui.label("Modal / Window Alpha:");
+            ui.add(egui::Slider::new(&mut state.theme.active.opacity.window_alpha, 0.25..=1.0));
+            ui.end_row();
+            ui.label("Dock Tab Bar Alpha:");
+            ui.add(egui::Slider::new(&mut state.theme.active.opacity.tab_bar_alpha, 0.25..=1.0));
+            ui.end_row();
+        });
+    });
+
+    panel_section_card(ui, "Panel & Canvas Background Images", |ui| {
+        let mut clear_cache = false;
+        let pick_bg_img = |title: &str| -> Option<String> {
+            rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
+                .pick_file()
+                .map(|p| p.to_string_lossy().into_owned())
+        };
+
+        egui::Grid::new("bg_images_grid").num_columns(2).show(ui, |ui| {
+            ui.label("Global Panel Image:");
+            ui.horizontal(|ui| {
+                let mut cur = state.theme.active.backgrounds.global_panel_image.clone().unwrap_or_default();
+                if ui.add(egui::TextEdit::singleline(&mut cur).desired_width(140.0).hint_text("None")).changed() {
+                    state.theme.active.backgrounds.global_panel_image = (!cur.trim().is_empty()).then_some(cur);
+                    clear_cache = true;
+                }
+                if ui.small_button("Browse...").clicked() {
+                    if let Some(p) = pick_bg_img("Choose Global Panel Background Image") {
+                        state.theme.active.backgrounds.global_panel_image = Some(p);
+                        clear_cache = true;
+                    }
+                }
+                if state.theme.active.backgrounds.global_panel_image.is_some()
+                    && danger_icon_button(ui, IconKind::Close, 18.0, "Clear global panel image").clicked()
+                {
+                    state.theme.active.backgrounds.global_panel_image = None;
+                    clear_cache = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("Canvas Background Image:");
+            ui.horizontal(|ui| {
+                let mut cur = state.theme.active.backgrounds.canvas_image.clone().unwrap_or_default();
+                if ui.add(egui::TextEdit::singleline(&mut cur).desired_width(140.0).hint_text("None")).changed() {
+                    state.theme.active.backgrounds.canvas_image = (!cur.trim().is_empty()).then_some(cur);
+                    clear_cache = true;
+                }
+                if ui.small_button("Browse...").clicked() {
+                    if let Some(p) = pick_bg_img("Choose Document Canvas Background Image") {
+                        state.theme.active.backgrounds.canvas_image = Some(p);
+                        clear_cache = true;
+                    }
+                }
+                if state.theme.active.backgrounds.canvas_image.is_some()
+                    && danger_icon_button(ui, IconKind::Close, 18.0, "Clear canvas background image").clicked()
+                {
+                    state.theme.active.backgrounds.canvas_image = None;
+                    clear_cache = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("Per-Panel Image:");
+            ui.horizontal_wrapped(|ui| {
+                let sel_pid_id = ui.scope_id().with("bg_target_panel");
+                let mut sel_panel = ui
+                    .data_mut(|d| d.get_temp::<PanelId>(sel_pid_id))
+                    .unwrap_or(PanelId::Pages);
+                egui::ComboBox::from_id_salt("bg_panel_combo")
+                    .selected_text(sel_panel.title())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for &p in PanelId::all_dockable() {
+                            if ui.selectable_value(&mut sel_panel, p, p.title()).clicked() {
+                                ui.data_mut(|d| d.insert_temp(sel_pid_id, sel_panel));
+                            }
+                        }
+                    });
+                let key = format!("{sel_panel:?}");
+                if ui.small_button("Set Image...").clicked() {
+                    if let Some(p) = pick_bg_img(&format!("Background for {}", sel_panel.title())) {
+                        state.theme.active.backgrounds.per_panel_images.insert(key.clone(), p);
+                        clear_cache = true;
+                    }
+                }
+                if state.theme.active.backgrounds.per_panel_images.contains_key(&key)
+                    && danger_icon_button(ui, IconKind::Close, 18.0, "Remove per-panel background").clicked()
+                {
+                    state.theme.active.backgrounds.per_panel_images.remove(&key);
+                    clear_cache = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("Fit Mode:");
+            egui::ComboBox::from_id_salt("bg_fit_combo")
+                .selected_text(state.theme.active.backgrounds.fit.label())
+                .show_ui(ui, |ui| {
+                    for f in [
+                        BackgroundFit::Cover,
+                        BackgroundFit::Contain,
+                        BackgroundFit::Tile,
+                        BackgroundFit::Stretch,
+                    ] {
+                        ui.selectable_value(&mut state.theme.active.backgrounds.fit, f, f.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Image Opacity:");
+            ui.add(egui::Slider::new(&mut state.theme.active.backgrounds.image_opacity, 0.0..=1.0));
+            ui.end_row();
+
+            ui.label("Readability Scrim:");
+            ui.add(egui::Slider::new(&mut state.theme.active.backgrounds.scrim_opacity, 0.0..=0.95));
+            ui.end_row();
+        });
+        if clear_cache {
+            state.theme.clear_bg_texture_cache();
+        }
+    });
+
+    panel_section_card(ui, "Complete Color Palette", |ui| {
+        egui::CollapsingHeader::new("Customize All Theme Colors (RGBA / Hex)")
+            .default_open(false)
+            .show(ui, |ui| {
+                let fb_panel = state.theme.active.colors.panel_bg.clone();
+                let fb_alt = state.theme.active.colors.surface_alt.clone();
+                let fb_tb = state.theme.active.colors.toolbar_bg.clone();
+                let fb_muted = state.theme.active.colors.text_muted.clone();
+                let fb_danger = state.theme.active.colors.danger.clone();
+
+                egui::Grid::new("full_palette_grid").num_columns(2).show(ui, |ui| {
+                    let c = &mut state.theme.active.colors;
+                    edit_hex_color(ui, "Canvas BG:", &mut c.canvas_bg, "#14161A");
+                    edit_hex_color(ui, "Panel BG:", &mut c.panel_bg, "#1B1E24");
+                    edit_hex_color(ui, "Surface Card BG:", &mut c.surface_bg, "#22262E");
+                    edit_hex_color(ui, "Surface Alt BG:", &mut c.surface_alt, "#2A303A");
+                    edit_hex_color(ui, "Toolbar BG:", &mut c.toolbar_bg, "#181B20");
+                    edit_hex_color(ui, "Header BG:", &mut c.header_bg, &fb_tb);
+                    edit_hex_color(ui, "Hover Fill:", &mut c.hover_fill, &fb_alt);
+                    edit_hex_color(ui, "Border:", &mut c.border, "#343B48");
+                    edit_hex_color(ui, "Strong Border:", &mut c.border_strong, "#4B5568");
+                    edit_hex_color(ui, "Primary Text:", &mut c.text_primary, "#E6E9EF");
+                    edit_hex_color(ui, "Muted Text:", &mut c.text_muted, "#98A2B3");
+                    edit_hex_color(ui, "Accent:", &mut c.accent, "#3B82F6");
+                    edit_hex_color(ui, "Accent Hover:", &mut c.accent_hover, "#60A5FA");
+                    edit_hex_color(ui, "Selection Fill:", &mut c.selection_fill, "#3B82F633");
+                    edit_hex_color(ui, "Selection Stroke:", &mut c.selection_stroke, "#60A5FA");
+                    edit_hex_color(ui, "Tab Active BG:", &mut c.tab_active_bg, &fb_alt);
+                    edit_hex_color(ui, "Tab Inactive BG:", &mut c.tab_inactive_bg, &fb_panel);
+                    edit_hex_color(ui, "Ruler BG:", &mut c.ruler_bg, &fb_panel);
+                    edit_hex_color(ui, "Ruler FG:", &mut c.ruler_fg, &fb_muted);
+                    edit_hex_color(ui, "Danger / Delete:", &mut c.danger, "#EF4444");
+                    edit_hex_color(ui, "Danger Hover:", &mut c.danger_hover, &fb_danger);
+                    edit_hex_color(ui, "Warning:", &mut c.warning, "#F59E0B");
+                    edit_hex_color(ui, "Success:", &mut c.success, "#22C55E");
+                });
+            });
+    });
+
+    panel_section_card(ui, "Geometry, Spacing & Typography", |ui| {
+        egui::Grid::new("metrics_font_prefs").num_columns(2).show(ui, |ui| {
+            ui.label("Base Rounding:");
+            ui.add(egui::Slider::new(&mut state.theme.active.metrics.rounding, 0.0..=12.0));
+            ui.end_row();
+            ui.label("Button Rounding:");
+            ui.add(egui::Slider::new(&mut state.theme.active.metrics.button_rounding, 0.0..=12.0));
+            ui.end_row();
+            ui.label("Window Rounding:");
+            ui.add(egui::Slider::new(&mut state.theme.active.metrics.window_rounding, 0.0..=14.0));
+            ui.end_row();
+            ui.label("Border Width:");
+            ui.add(egui::Slider::new(&mut state.theme.active.metrics.border_width, 0.5..=2.5));
+            ui.end_row();
+            ui.label("Item Spacing X / Y:");
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut state.theme.active.metrics.spacing, 2.0..=14.0));
+                ui.add(egui::Slider::new(&mut state.theme.active.metrics.item_spacing_y, 2.0..=12.0));
+            });
+            ui.end_row();
+            ui.label("Tab Bar Height:");
+            ui.add(egui::Slider::new(&mut state.theme.active.metrics.tab_bar_height, 18.0..=34.0));
+            ui.end_row();
+
             ui.label("UI Font Family:");
             egui::ComboBox::from_id_salt("ui_font_combo")
                 .selected_text(&state.theme.active.typography.ui_font_family)
@@ -136,12 +362,11 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 });
             ui.end_row();
 
-            ui.label("UI Font Size:");
-            ui.add(egui::Slider::new(&mut state.theme.active.typography.ui_font_size, 9.0..=24.0));
-            ui.end_row();
-
-            ui.label("Mono Font Size:");
-            ui.add(egui::Slider::new(&mut state.theme.active.typography.mono_font_size, 9.0..=22.0));
+            ui.label("UI / Mono Font Size:");
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut state.theme.active.typography.ui_font_size, 9.0..=24.0));
+                ui.add(egui::Slider::new(&mut state.theme.active.typography.mono_font_size, 9.0..=22.0));
+            });
             ui.end_row();
 
             ui.label("Custom TTF/OTF:");
@@ -163,9 +388,9 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
             });
             ui.end_row();
         });
+    });
 
-        ui.separator();
-        ui.strong("Zoom & Memory Budget");
+    panel_section_card(ui, "Zoom & Memory Budget", |ui| {
         egui::Grid::new("zoom_prefs").num_columns(2).show(ui, |ui| {
             ui.label("Zoom Step Factor:");
             ui.add(egui::Slider::new(&mut state.theme.active.zoom.step_factor, 1.02..=1.5));
@@ -185,34 +410,145 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
             }
             ui.end_row();
         });
+    });
 
-        ui.separator();
-        ui.strong("Rulers & 1:1 Real-Life Physical Scale");
+    panel_section_card(ui, "Rulers & 1:1 Real-Life Physical Scale", |ui| {
         show_ruler_calibration_widget(ui, state);
+    });
 
-        ui.separator();
-        ui.strong(format!("Loaded Mods ({})", state.mods.len()));
-        if state.mods.is_empty() {
-            ui.small("No mods in ./mods/. See mods/README.md to add themes or external tool hooks.");
+    // Drop-in Mods Manager
+    panel_section_card(ui, &format!("Drop-in Mods ({})", state.mods.len()), |ui| {
+        let mods_dir = crate::theme::portable_root().join("mods");
+        ui.horizontal_wrapped(|ui| {
+            if small_icon_button(
+                ui,
+                IconKind::Mods,
+                "Rescan Mods",
+                false,
+                accent,
+                "Reload folder & single-file .json mods from ./mods/",
+            )
+            .clicked()
+            {
+                state.rescan_mods();
+            }
+            if ui.small_button("Open Mods Folder").clicked() {
+                let _ = std::fs::create_dir_all(&mods_dir);
+                #[cfg(target_os = "windows")]
+                let _ = std::process::Command::new("explorer").arg(&mods_dir).spawn();
+            }
+            ui.small(format!("Drop <mod>/mod.json or <mod>.json into {}", mods_dir.display()));
+        });
+
+        let mods_snap = state.mods.clone();
+        let mut toggle_mod: Option<String> = None;
+        let mut run_steps: Option<Vec<String>> = None;
+
+        if mods_snap.is_empty() {
+            ui.small("No mods currently found in ./mods/.");
         } else {
-            for m in &state.mods {
-                ui.small(format!("{} v{} — {}", m.manifest.name, m.manifest.version, m.manifest.description));
+            for m in &mods_snap {
+                let is_enabled = !state.disabled_mods.contains(&m.manifest.id);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let mut en = is_enabled;
+                    if ui
+                        .checkbox(&mut en, format!("{} v{}", m.manifest.name, m.manifest.version))
+                        .changed()
+                    {
+                        toggle_mod = Some(m.manifest.id.clone());
+                    }
+                    if !m.manifest.author.is_empty() {
+                        ui.small(format!("by {}", m.manifest.author));
+                    }
+                    if !m.resolved_themes.is_empty() {
+                        ui.small(format!("· {} theme(s)", m.resolved_themes.len()));
+                    }
+                });
+                if !m.manifest.description.is_empty() {
+                    ui.small(&m.manifest.description);
+                }
+                if is_enabled && !m.manifest.actions.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for act in &m.manifest.actions {
+                            if ui
+                                .small_button(&act.label)
+                                .on_hover_text(&act.description)
+                                .clicked()
+                            {
+                                run_steps = Some(act.steps.clone());
+                            }
+                        }
+                    });
+                }
             }
         }
+        if let Some(mid) = toggle_mod {
+            if state.disabled_mods.contains(&mid) {
+                state.disabled_mods.remove(&mid);
+            } else {
+                state.disabled_mods.insert(mid);
+            }
+            state.save_display_prefs();
+            state.rescan_mods();
+        }
+        if let Some(steps) = run_steps {
+            for step in steps {
+                crate::panels::guide_about::execute_command_id(state, &step);
+            }
+        }
+    });
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.vertical_centered(|ui| {
-            show_full_logo(ui, &state.theme.active, 32.0)
-                .on_hover_text("pede-ef - pdf editor");
-            ui.add_space(4.0);
-            ui.small(concat!(
-                "pede-ef - pdf editor · High-Performance Rust PDF Studio · v",
-                env!("CARGO_PKG_VERSION")
-            ));
+    panel_section_card(ui, "Shortcuts, Startup & Help", |ui| {
+        if ui
+            .checkbox(
+                &mut state.show_guide_on_startup,
+                "Show User Guide & Examples on startup",
+            )
+            .on_hover_text("Automatically open the quick-start guide and command reference whenever pede-ef starts")
+            .changed()
+        {
+            state.save_display_prefs();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if small_icon_button(
+                ui,
+                IconKind::Keyboard,
+                "Customize Shortcuts...",
+                false,
+                accent,
+                "Open Keyboard Shortcuts customization panel",
+            )
+            .clicked()
+            {
+                state.focus_panel(PanelId::Shortcuts);
+            }
+            if ui
+                .button("Show User Guide")
+                .on_hover_text("Open the interactive User Guide, workflows, and examples")
+                .clicked()
+            {
+                state.show_guide_modal = true;
+            }
+            if ui
+                .button("About pede-ef")
+                .on_hover_text("View version, architecture overview, and portable workspace path")
+                .clicked()
+            {
+                state.show_about_modal = true;
+            }
         });
-        ui.add_space(6.0);
+    });
+
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        show_full_logo(ui, &state.theme.active, 32.0)
+            .on_hover_text("pede-ef - pdf editor");
+        ui.add_space(4.0);
+        ui.small(concat!(
+            "pede-ef - pdf editor · High-Performance Rust PDF Studio · v",
+            env!("CARGO_PKG_VERSION")
+        ));
     });
 }
 
@@ -229,18 +565,12 @@ pub fn show_ruler_calibration_widget(ui: &mut egui::Ui, state: &mut AppState) {
             .selected_text(state.ruler_unit.label())
             .width(64.0)
             .show_ui(ui, |ui| {
-                for u in RulerUnit::ALL {
-                    if ui
-                        .selectable_value(&mut state.ruler_unit, u, u.label())
-                        .changed()
-                    {
+                for &u in &RulerUnit::ALL {
+                    if ui.selectable_value(&mut state.ruler_unit, u, u.label()).clicked() {
                         state.save_display_prefs();
                     }
                 }
             });
-    });
-
-    ui.horizontal_wrapped(|ui| {
         ui.label("Screen PPI:");
         if ui
             .add(
@@ -253,14 +583,13 @@ pub fn show_ruler_calibration_widget(ui: &mut egui::Ui, state: &mut AppState) {
         {
             state.save_display_prefs();
         }
-        if ui.small_button("Auto-Detect").clicked() {
-            state.monitor_ppi_detected = detect_monitor_physical_ppi();
-            if let Some(d) = state.monitor_ppi_detected {
+        if ui.button("Auto-Detect OS").clicked() {
+            if let Some(d) = detect_monitor_physical_ppi() {
                 state.monitor_physical_ppi = d;
                 state.save_display_prefs();
-                state.log(format!("Detected monitor physical density: {d:.1} PPI"));
+                state.log(format!("Detected monitor physical PPI: {d:.1}"));
             } else {
-                state.log("OS EDID physical size unavailable; calibrate using a physical ruler below.");
+                state.log("OS did not report physical monitor dimensions; use the 50 mm bar below.");
             }
         }
         if let Some(d) = state.monitor_ppi_detected {
@@ -308,33 +637,4 @@ pub fn show_ruler_calibration_widget(ui: &mut egui::Ui, state: &mut AppState) {
         egui::FontId::monospace(10.0),
         ui.visuals().text_color(),
     );
-
-    ui.separator();
-    ui.strong("Startup & Help");
-    if ui
-        .checkbox(
-            &mut state.show_guide_on_startup,
-            "Show User Guide & Examples on startup",
-        )
-        .on_hover_text("Automatically open the quick-start guide and command reference whenever pede-ef starts")
-        .changed()
-    {
-        state.save_display_prefs();
-    }
-    ui.horizontal(|ui| {
-        if ui
-            .button("Show User Guide")
-            .on_hover_text("Open the interactive User Guide, workflows, and examples")
-            .clicked()
-        {
-            state.show_guide_modal = true;
-        }
-        if ui
-            .button("About pede-ef")
-            .on_hover_text("View version, architecture overview, and portable workspace path")
-            .clicked()
-        {
-            state.show_about_modal = true;
-        }
-    });
 }

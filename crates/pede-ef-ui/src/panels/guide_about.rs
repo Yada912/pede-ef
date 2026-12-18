@@ -22,6 +22,9 @@ pub enum SearchCommandId {
     ToolSign,
     ToolMeasure,
     ToolBoxOcr,
+    ToolBoxCodeScan,
+    ToolBoxTableExtract,
+    ToolBoxFormulaExtract,
     OcrApproxFont,
     OcrVectorFont,
     OcrCroppedAtlas,
@@ -77,6 +80,10 @@ pub enum SearchCommandId {
     FocusConsole,
     FocusSettings,
     FocusMcp,
+    FocusTables,
+    FocusFormulas,
+    FocusCodes,
+    FocusShortcuts,
     OpenUserGuide,
     OpenAbout,
 }
@@ -637,6 +644,62 @@ pub const SEARCH_COMMANDS: &[SearchCommandSpec] = &[
         requires_doc: false,
     },
     SearchCommandSpec {
+        id: SearchCommandId::ToolBoxCodeScan,
+        label: "Box Scan QR / Barcode",
+        category: "Tools",
+        shortcut: "",
+        description: "Drag a box over any QR code or barcode on the page to scan and decode it",
+        requires_doc: true,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::ToolBoxTableExtract,
+        label: "Box Extract Table / Spreadsheet",
+        category: "Tools",
+        shortcut: "",
+        description: "Drag a box over a table to extract editable spreadsheet rows & export CSV/XLSX",
+        requires_doc: true,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::ToolBoxFormulaExtract,
+        label: "Box Extract Math Formula",
+        category: "Tools",
+        shortcut: "",
+        description: "Drag a box over a mathematical formula to edit and export in LaTeX/MathML/Unicode/SVG",
+        requires_doc: true,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::FocusTables,
+        label: "Open Tables & Sheets Panel",
+        category: "Panels",
+        shortcut: "",
+        description: "Manage extracted multi-page tables and export CSV, TSV, Markdown, HTML, JSON, XLSX",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::FocusFormulas,
+        label: "Open Formulas Panel",
+        category: "Panels",
+        shortcut: "",
+        description: "Edit mathematical formulas and convert between LaTeX, MathML, Unicode, AsciiMath, Typst & SVG",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::FocusCodes,
+        label: "Open QR & Barcodes Panel",
+        category: "Panels",
+        shortcut: "",
+        description: "Decode or generate QR, Aztec, DataMatrix, PDF417, EAN, UPC, Code128, and 1D/2D barcodes",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::FocusShortcuts,
+        label: "Open Keyboard Shortcuts Panel",
+        category: "Panels",
+        shortcut: "",
+        description: "Customize built-in keybindings and add custom command shortcuts",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
         id: SearchCommandId::OpenUserGuide,
         label: "Open User Guide & Examples",
         category: "Help",
@@ -702,6 +765,9 @@ pub fn execute_search_command(id: SearchCommandId, state: &mut AppState, ctx: &e
         SearchCommandId::ToolSign => state.active_tool = ActiveTool::Sign,
         SearchCommandId::ToolMeasure => state.active_tool = ActiveTool::Measure,
         SearchCommandId::ToolBoxOcr => state.active_tool = ActiveTool::BoxOcr,
+        SearchCommandId::ToolBoxCodeScan => state.active_tool = ActiveTool::BoxCodeScan,
+        SearchCommandId::ToolBoxTableExtract => state.active_tool = ActiveTool::BoxTableExtract,
+        SearchCommandId::ToolBoxFormulaExtract => state.active_tool = ActiveTool::BoxFormulaExtract,
         SearchCommandId::OcrApproxFont => {
             state.start_ocr_scan_with_mode(vec![state.active_page], None, OcrMode::ApproximateFont);
         }
@@ -711,7 +777,7 @@ pub fn execute_search_command(id: SearchCommandId, state: &mut AppState, ctx: &e
         SearchCommandId::OcrCroppedAtlas => {
             state.start_ocr_scan_with_mode(vec![state.active_page], None, OcrMode::CroppedGlyphAtlas);
         }
-        SearchCommandId::ScanQrBarcode => crate::app::trigger_qr_scan_selection(state),
+        SearchCommandId::ScanQrBarcode => state.active_tool = ActiveTool::BoxCodeScan,
         SearchCommandId::AlignLeft => align_or_object(state, AlignEdge::Left, "Align Left"),
         SearchCommandId::AlignCenterH => align_or_object(state, AlignEdge::CenterH, "Align Center H"),
         SearchCommandId::AlignRight => align_or_object(state, AlignEdge::Right, "Align Right"),
@@ -794,8 +860,99 @@ pub fn execute_search_command(id: SearchCommandId, state: &mut AppState, ctx: &e
         SearchCommandId::FocusConsole => state.focus_panel(PanelId::Console),
         SearchCommandId::FocusSettings => state.focus_panel(PanelId::Settings),
         SearchCommandId::FocusMcp => state.focus_panel(PanelId::Mcp),
+        SearchCommandId::FocusTables => state.focus_panel(PanelId::Tables),
+        SearchCommandId::FocusFormulas => state.focus_panel(PanelId::Formulas),
+        SearchCommandId::FocusCodes => state.focus_panel(PanelId::Codes),
+        SearchCommandId::FocusShortcuts => state.focus_panel(PanelId::Shortcuts),
         SearchCommandId::OpenUserGuide => state.show_guide_modal = true,
         SearchCommandId::OpenAbout => state.show_about_modal = true,
+    }
+}
+
+/// Dispatch a command identifier from a custom shortcut, mod hook, or workflow pipeline.
+pub fn execute_command_id(state: &mut AppState, cmd_id: &str) {
+    if let Some(rest) = cmd_id.strip_prefix("mod:") {
+        if let Some((mid, aid)) = rest.split_once(':') {
+            if let Some(steps) = state
+                .mods
+                .iter()
+                .find(|m| m.manifest.id == mid)
+                .and_then(|m| m.manifest.actions.iter().find(|a| a.id == aid))
+                .map(|a| a.steps.clone())
+            {
+                for step in steps {
+                    execute_command_id(state, &step);
+                }
+            }
+        }
+        return;
+    }
+
+    match cmd_id.trim() {
+        "focus_tables" | "FocusTables" => state.focus_panel(PanelId::Tables),
+        "focus_formulas" | "FocusFormulas" => state.focus_panel(PanelId::Formulas),
+        "focus_codes" | "FocusCodes" => state.focus_panel(PanelId::Codes),
+        "focus_shortcuts" | "FocusShortcuts" => state.focus_panel(PanelId::Shortcuts),
+        "focus_pages" | "FocusPages" => state.focus_panel(PanelId::Pages),
+        "focus_inspector" | "FocusInspector" => state.focus_panel(PanelId::Inspector),
+        "focus_objects" | "FocusObjects" => state.focus_panel(PanelId::Objects),
+        "focus_layers" | "FocusLayers" => state.focus_panel(PanelId::Layers),
+        "focus_fonts" | "FocusFonts" => state.focus_panel(PanelId::Fonts),
+        "focus_measurements" | "FocusMeasurements" => state.focus_panel(PanelId::Measurements),
+        "focus_settings" | "FocusSettings" => state.focus_panel(PanelId::Settings),
+        "focus_mcp" | "FocusMcp" => state.focus_panel(PanelId::Mcp),
+        "tool_box_table" | "ToolBoxTableExtract" => state.active_tool = ActiveTool::BoxTableExtract,
+        "tool_box_formula" | "ToolBoxFormulaExtract" => state.active_tool = ActiveTool::BoxFormulaExtract,
+        "tool_box_code" | "ToolBoxCodeScan" => state.active_tool = ActiveTool::BoxCodeScan,
+        "tool_box_ocr" | "ToolBoxOcr" => state.active_tool = ActiveTool::BoxOcr,
+        "tool_select" | "ToolSelect" => state.active_tool = ActiveTool::Select,
+        "tool_pan" | "ToolPan" => state.active_tool = ActiveTool::Pan,
+        "tool_measure" | "ToolMeasure" => state.active_tool = ActiveTool::Measure,
+        other => {
+            if let Some(spec) = SEARCH_COMMANDS.iter().find(|s| format!("{:?}", s.id) == other) {
+                match spec.id {
+                    SearchCommandId::RealScaleZoom => {
+                        state.zoom = state.real_size_zoom(1.0);
+                    }
+                    _ => {
+                        // Reuse non-context command arms via a dummy headless branch when no Context is held
+                        execute_search_command_headless(spec.id, state);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn execute_search_command_headless(id: SearchCommandId, state: &mut AppState) {
+    match id {
+        SearchCommandId::ToolSelect => state.active_tool = ActiveTool::Select,
+        SearchCommandId::ToolPan => state.active_tool = ActiveTool::Pan,
+        SearchCommandId::ToolEditText => state.active_tool = ActiveTool::EditText,
+        SearchCommandId::ToolAddTextBox => state.active_tool = ActiveTool::AddTextBox,
+        SearchCommandId::ToolAddShape => state.active_tool = ActiveTool::AddShape,
+        SearchCommandId::ToolPlaceImage => state.active_tool = ActiveTool::PlaceImage,
+        SearchCommandId::ToolSelectVector => state.active_tool = ActiveTool::SelectVector,
+        SearchCommandId::ToolSign => state.active_tool = ActiveTool::Sign,
+        SearchCommandId::ToolMeasure => state.active_tool = ActiveTool::Measure,
+        SearchCommandId::ToolBoxOcr => state.active_tool = ActiveTool::BoxOcr,
+        SearchCommandId::ToolBoxCodeScan => state.active_tool = ActiveTool::BoxCodeScan,
+        SearchCommandId::ToolBoxTableExtract => state.active_tool = ActiveTool::BoxTableExtract,
+        SearchCommandId::ToolBoxFormulaExtract => state.active_tool = ActiveTool::BoxFormulaExtract,
+        SearchCommandId::DuplicateSelection => state.duplicate_selection(),
+        SearchCommandId::Undo => state.undo(),
+        SearchCommandId::Redo => state.redo(),
+        SearchCommandId::FindReplace => state.open_find_panel(),
+        SearchCommandId::CombinePdfs => state.show_merge_modal = true,
+        SearchCommandId::WatermarkModal => state.show_watermark_modal = true,
+        SearchCommandId::OpenUserGuide => state.show_guide_modal = true,
+        SearchCommandId::OpenAbout => state.show_about_modal = true,
+        SearchCommandId::FocusTables => state.focus_panel(PanelId::Tables),
+        SearchCommandId::FocusFormulas => state.focus_panel(PanelId::Formulas),
+        SearchCommandId::FocusCodes => state.focus_panel(PanelId::Codes),
+        SearchCommandId::FocusShortcuts => state.focus_panel(PanelId::Shortcuts),
+        SearchCommandId::FocusSettings => state.focus_panel(PanelId::Settings),
+        _ => {}
     }
 }
 
@@ -832,10 +989,13 @@ pub fn show_ribbon_search(ui: &mut egui::Ui, state: &mut AppState) {
         state.ribbon_search_selected_idx = 0;
     }
     if !state.ribbon_search_query.is_empty()
-        && ui
-            .small_button("x")
-            .on_hover_text("Clear command search")
-            .clicked()
+        && crate::icons::danger_icon_button(
+            ui,
+            crate::icons::IconKind::Close,
+            18.0,
+            "Clear command search",
+        )
+        .clicked()
     {
         state.ribbon_search_query.clear();
         state.ribbon_search_selected_idx = 0;
@@ -1078,13 +1238,31 @@ const GUIDE_SECTIONS: &[GuideSection] = &[
             ("Floating Find & Replace", "Press Ctrl+F to open Find & Replace (dockable to any side); search and replace Text, Font, Color, Images, or Vectors."),
             ("AI Agent MCP Server", "Run 'pede-ef.exe --mcp' for 49 token-compact JSON tools (see MCP Server Setup & Guide panel)."),
             ("Ribbon Command Search", "Press Ctrl+K or type in the top search bar next to View/Panels to jump directly to any tool, command, or panel."),
+            ("Custom Shortcuts Panel", "Record key chords, bind built-in commands or Mod pipelines, and persist to shortcuts.json."),
         ],
         example_title: "Quick Keyboard Reference",
         example_steps: &[
             "V / H / T / B / R / I / K / S / M : Switch Tools   |   Ctrl+K : Ribbon Search",
             "Ctrl+F : Find & Replace   |   Ctrl+O / S / Shift+S / P : Open / Save / Save Copy / Print",
             "Ctrl+Z / Y / D / A : Undo / Redo / Duplicate / Select All   |   ] / [ / Ctrl+] / Ctrl+[ : Layers",
-            "Alt+W/A/S/D/H/V : Align Object or Selected Measurement Endpoint   |   Shift+H/V : Flip",
+            "Alt+W/A/S/D/H/V : Align Object or Selected Measurement Endpoint   |   Shift+H/V : Flip | Del / Backspace : Delete",
+        ],
+    },
+    GuideSection {
+        title: "9. Tables, Formulas, Codes Studio, Mods & Panels",
+        summary: "Extract ruled/merged-cell tables & math formulas, generate/scan 14 barcode formats, preview panels, and customize themes & mods.",
+        actions: &[
+            ("Spreadsheet / Table Extractor", "Detect vector outline grids + merged cells (colspan/rowspan) or layout tables across multi-page ranges; export .xlsx, CSV, TSV, Markdown, HTML, JSON."),
+            ("Math Formula Extractor", "Reconstruct PDF fractions, superscripts, subscripts, and symbols into editable LaTeX; copy/export 7 formats or insert SVG."),
+            ("Pop-Out QR & Barcode Studio", "Use Box Scan Region on the canvas, build Wi-Fi/vCard/Email/Geo templates, and generate 14 barcode formats (QR, Aztec, DataMatrix, PDF417, Code128, EAN, UPC, etc.)."),
+            ("View / Panels & Themes / Mods", "Hover panels in View / Panels (even closed ones) to preview placement; click L/R/T/B/C/Win to move or set side. Drop folders or *.json mods into mods/ and adjust opacity/background images in Preferences."),
+            ("SFNT Font Viewer & Cross-Page Select", "Inspect font styles and specimen waterfalls, right-click any glyph to copy/save/insert its SVG path, and marquee/lasso select across multiple visible pages."),
+        ],
+        example_title: "Example: Extracting a multi-page ruled table to Excel",
+        example_steps: &[
+            "1. Open Tables & Sheets from View / Panels or Tools -> Tables.",
+            "2. Enable 'Stitch consecutive multi-page tables', set a page range, and click 'Detect Page Range' (or drag 'Box Extract Table').",
+            "3. Inspect detected merges/cells in the spreadsheet grid and click 'Save .xlsx...'.",
         ],
     },
 ];
@@ -1258,7 +1436,7 @@ pub fn show_about_modal(ctx: &egui::Context, state: &mut AppState) {
                 show_full_logo(ui, &state.theme.active, 210.0);
                 ui.add_space(6.0);
                 ui.heading("pede-ef - pdf editor");
-                ui.small(format!("Version {} · MIT License", env!("CARGO_PKG_VERSION")));
+                ui.small(format!("Version {} · PolyForm Noncommercial 1.0.0", env!("CARGO_PKG_VERSION")));
             });
             ui.separator();
             ui.label(
@@ -1312,5 +1490,10 @@ mod tests {
 
         let about = filter_search_commands("about");
         assert!(about.iter().any(|c| c.label.contains("About")));
+
+        assert!(filter_search_commands("table").iter().any(|c| c.label.contains("Table")));
+        assert!(filter_search_commands("formula").iter().any(|c| c.label.contains("Formula")));
+        assert!(filter_search_commands("qr").iter().any(|c| c.label.contains("QR")));
+        assert!(filter_search_commands("shortcut").iter().any(|c| c.label.contains("Shortcuts")));
     }
 }

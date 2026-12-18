@@ -1,4 +1,4 @@
-use crate::app::{open_add_link_for_selection, trigger_qr_scan_selection};
+use crate::app::open_add_link_for_selection;
 use crate::icons::{icon_button, small_icon_button, tool_button, IconKind};
 use crate::layout::ToolbarEdge;
 use crate::state::{ActiveTool, AppState, SelectMode};
@@ -140,6 +140,21 @@ fn tool_icon_and_meta(tool: ActiveTool) -> (IconKind, &'static str, &'static str
             IconKind::BoxOcr,
             "Box OCR",
             "Drag a box to recognize text non-destructively, then box-select or click words to copy",
+        ),
+        ActiveTool::BoxCodeScan => (
+            IconKind::BoxScan,
+            "QR / Barcode",
+            "Drag a box on the canvas to scan any QR code or barcode into the QR & Barcodes panel",
+        ),
+        ActiveTool::BoxTableExtract => (
+            IconKind::Table,
+            "Table Extract",
+            "Drag a box around a table on the canvas to extract it into Tables & Sheets",
+        ),
+        ActiveTool::BoxFormulaExtract => (
+            IconKind::Formula,
+            "Formula",
+            "Drag a box around a math formula to extract and edit it in Formulas",
         ),
     }
 }
@@ -555,7 +570,6 @@ fn render_insert_group(ui: &mut egui::Ui, state: &mut AppState, vertical: bool, 
 
 fn render_scan_find_group(ui: &mut egui::Ui, state: &mut AppState, vertical: bool, accent: egui::Color32) {
     let has_doc = state.handle.is_some();
-    let has_selection = !state.active_selected_indices().is_empty();
 
     let ocr_resp = ui
         .add_enabled_ui(has_doc && !state.ocr_in_progress, |ui| {
@@ -621,30 +635,99 @@ fn render_scan_find_group(ui: &mut egui::Ui, state: &mut AppState, vertical: boo
     }
 
     let qr_resp = ui
-        .add_enabled_ui(has_doc && has_selection, |ui| {
+        .add_enabled_ui(has_doc, |ui| {
+            let is_qr = state.active_tool == ActiveTool::BoxCodeScan;
             if vertical {
                 icon_button(
                     ui,
-                    IconKind::QrScan,
+                    IconKind::BoxScan,
                     24.0,
-                    state.show_code_scan_modal,
+                    is_qr,
                     accent,
-                    "Scan selected image or region for QR code / barcode",
+                    "Box Scan QR Code / Barcode on the page",
                 )
             } else {
                 tool_button(
                     ui,
-                    IconKind::QrScan,
+                    IconKind::BoxScan,
                     "QR / Barcode",
-                    state.show_code_scan_modal,
+                    is_qr,
                     accent,
-                    "Scan selected image or region for QR code / barcode",
+                    "Drag a box around any QR code or barcode to scan and decode it",
                 )
             }
         })
         .inner;
     if qr_resp.clicked() {
-        trigger_qr_scan_selection(state);
+        state.active_tool = if state.active_tool == ActiveTool::BoxCodeScan {
+            ActiveTool::Select
+        } else {
+            ActiveTool::BoxCodeScan
+        };
+    }
+
+    let tbl_resp = ui
+        .add_enabled_ui(has_doc, |ui| {
+            let is_tbl = state.active_tool == ActiveTool::BoxTableExtract;
+            if vertical {
+                icon_button(
+                    ui,
+                    IconKind::Table,
+                    24.0,
+                    is_tbl,
+                    accent,
+                    "Box Extract Spreadsheet / Table",
+                )
+            } else {
+                tool_button(
+                    ui,
+                    IconKind::Table,
+                    "Tables",
+                    is_tbl,
+                    accent,
+                    "Drag a box around any table on the page to extract into Tables & Sheets",
+                )
+            }
+        })
+        .inner;
+    if tbl_resp.clicked() {
+        state.active_tool = if state.active_tool == ActiveTool::BoxTableExtract {
+            ActiveTool::Select
+        } else {
+            ActiveTool::BoxTableExtract
+        };
+    }
+
+    let frm_resp = ui
+        .add_enabled_ui(has_doc, |ui| {
+            let is_frm = state.active_tool == ActiveTool::BoxFormulaExtract;
+            if vertical {
+                icon_button(
+                    ui,
+                    IconKind::Formula,
+                    24.0,
+                    is_frm,
+                    accent,
+                    "Box Extract Math Formula",
+                )
+            } else {
+                tool_button(
+                    ui,
+                    IconKind::Formula,
+                    "Formulas",
+                    is_frm,
+                    accent,
+                    "Drag a box around any equation to extract into Formulas",
+                )
+            }
+        })
+        .inner;
+    if frm_resp.clicked() {
+        state.active_tool = if state.active_tool == ActiveTool::BoxFormulaExtract {
+            ActiveTool::Select
+        } else {
+            ActiveTool::BoxFormulaExtract
+        };
     }
 
     let find_resp = if vertical {

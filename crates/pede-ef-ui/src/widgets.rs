@@ -281,6 +281,67 @@ pub fn draw_drop_overlay(
     }
 }
 
+/// Unified section card chrome used across all panels for consistent spacing, surface opacity, and borders.
+pub fn panel_section_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let fill = ui.visuals().widgets.noninteractive.bg_fill;
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let rounding = ui.visuals().widgets.noninteractive.corner_radius;
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(rounding)
+        .inner_margin(egui::Margin::symmetric(8, 7))
+        .show(ui, |ui| {
+            if !title.is_empty() {
+                ui.label(egui::RichText::new(title).strong());
+                ui.add_space(2.0);
+            }
+            add_contents(ui);
+        });
+    ui.add_space(4.0);
+}
+
+/// Unified compact action bar at the top of panels.
+pub fn panel_toolbar_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let fill = ui.visuals().faint_bg_color;
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let rounding = ui.visuals().widgets.noninteractive.corner_radius;
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(rounding)
+        .inner_margin(egui::Margin::symmetric(6, 5))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                add_contents(ui);
+            });
+        });
+    ui.add_space(4.0);
+}
+
+/// Unified centered empty state callout when a panel has no active data yet.
+pub fn panel_empty_state(ui: &mut egui::Ui, headline: &str, hint: &str) {
+    panel_section_card(ui, "", |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(8.0);
+            ui.strong(headline);
+            if !hint.is_empty() {
+                ui.small(hint);
+            }
+            ui.add_space(8.0);
+        });
+    });
+}
+
+/// Unified small muted subsection label.
+pub fn panel_sub_header(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small().weak());
+}
+
 #[cfg(test)]
 mod tests {
     use super::eval_math_expr;

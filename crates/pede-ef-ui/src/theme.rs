@@ -1,10 +1,26 @@
 use eframe::egui;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use pede_ef_plugin_api::{parse_hex_color, LoadedMod, ThemeMode, ThemeSpec};
-use std::collections::BTreeMap;
+use pede_ef_plugin_api::{parse_hex_color, BackgroundFit, LoadedMod, PanelId, ThemeMode, ThemeSpec};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
+
+pub fn color_with_alpha(c: egui::Color32, mult: f32) -> egui::Color32 {
+    let m = mult.clamp(0.05, 1.0);
+    let a = ((c.a() as f32) * m).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+pub fn optional_color32(hex: &str, fallback: egui::Color32) -> egui::Color32 {
+    if hex.trim().is_empty() {
+        fallback
+    } else if let Ok(c) = parse_hex_color(hex) {
+        egui::Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+    } else {
+        fallback
+    }
+}
 
 pub fn portable_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -50,6 +66,7 @@ pub struct ThemeManager {
     watch_rx: Option<Receiver<PathBuf>>,
     last_applied_font_key: String,
     last_applied_style_hash: u64,
+    pub bg_textures: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl ThemeManager {
@@ -176,6 +193,180 @@ impl ThemeManager {
             watch_rx: Some(rx),
             last_applied_font_key: String::new(),
             last_applied_style_hash: 0,
+            bg_textures: HashMap::new(),
+        }
+    }
+
+    pub fn refresh_available_themes(&mut self, mods: &[LoadedMod]) {
+        let themes_dir = {
+            let p = portable_root().join("themes");
+            if p.is_dir() {
+                p
+            } else {
+                PathBuf::from("themes")
+            }
+        };
+        let mut avail = BTreeMap::new();
+        avail.insert("Studio Dark (Built-in)".into(), themes_dir.join("dark.json"));
+        avail.insert("Drafting Light (Built-in)".into(), themes_dir.join("light.json"));
+        scan_theme_dir(&themes_dir, &mut avail);
+        for m in mods {
+            for tp in &m.resolved_themes {
+                let label = format!(
+                    "{} ({})",
+                    tp.file_stem().and_then(|s| s.to_str()).unwrap_or("theme"),
+                    m.manifest.id
+                );
+                avail.insert(label, tp.clone());
+            }
+        }
+        self.available_themes = avail;
+    }
+
+    pub fn clear_bg_texture_cache(&mut self) {
+        self.bg_textures.clear();
+    }
+
+    fn get_or_load_bg_texture(
+        &mut self,
+        ctx: &egui::Context,
+        path_str: &str,
+    ) -> Option<egui::TextureHandle> {
+        if path_str.trim().is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.bg_textures.get(path_str) {
+            return cached.clone();
+        }
+        let resolved = {
+            let p = PathBuf::from(path_str);
+            if p.is_absolute() {
+                p
+            } else {
+                portable_root().join(path_str)
+            }
+        };
+        let loaded = std::fs::read(&resolved)
+            .ok()
+            .and_then(|b| image::load_from_memory(&b).ok())
+            .map(|dyn_img| {
+                let rgba = dyn_img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                ctx.load_texture(
+                    format!("theme_bg_{}", path_str),
+                    ci,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+        self.bg_textures.insert(path_str.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// Paints an optional global, canvas, or per-panel background texture + readability scrim behind a panel.
+    pub fn paint_panel_background(
+        &mut self,
+        ui: &egui::Ui,
+        panel: PanelId,
+        rect: egui::Rect,
+    ) {
+        if !rect.is_positive() {
+            return;
+        }
+        let key_name = format!("{panel:?}");
+        let img_path = self
+            .active
+            .backgrounds
+            .per_panel_images
+            .get(&key_name)
+            .cloned()
+            .or_else(|| {
+                if panel == PanelId::Canvas {
+                    self.active.backgrounds.canvas_image.clone()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| self.active.backgrounds.global_panel_image.clone());
+
+        let Some(path_str) = img_path else {
+            return;
+        };
+        let Some(tex) = self.get_or_load_bg_texture(ui.ctx(), &path_str) else {
+            return;
+        };
+
+        let img_alpha = (self.active.backgrounds.image_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if img_alpha == 0 {
+            return;
+        }
+        let tint = egui::Color32::from_rgba_unmultiplied(255, 255, 255, img_alpha);
+        let painter = ui.painter_at(rect);
+        let tsz = tex.resolution_vec2().max(egui::vec2(1.0, 1.0));
+        let fit = self.active.backgrounds.fit;
+
+        match fit {
+            BackgroundFit::Stretch => {
+                painter.image(
+                    tex.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    tint,
+                );
+            }
+            BackgroundFit::Contain => {
+                let scale = (rect.width() / tsz.x).min(rect.height() / tsz.y);
+                let dst = egui::Rect::from_center_size(rect.center(), tsz * scale);
+                painter.image(
+                    tex.id(),
+                    dst,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    tint,
+                );
+            }
+            BackgroundFit::Cover => {
+                let aspect_dst = rect.width() / rect.height().max(1.0);
+                let aspect_src = tsz.x / tsz.y;
+                let (u0, v0, u1, v1) = if aspect_dst > aspect_src {
+                    let h_frac = (aspect_src / aspect_dst).clamp(0.05, 1.0);
+                    let pad = (1.0 - h_frac) * 0.5;
+                    (0.0, pad, 1.0, 1.0 - pad)
+                } else {
+                    let w_frac = (aspect_dst / aspect_src).clamp(0.05, 1.0);
+                    let pad = (1.0 - w_frac) * 0.5;
+                    (pad, 0.0, 1.0 - pad, 1.0)
+                };
+                painter.image(
+                    tex.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1)),
+                    tint,
+                );
+            }
+            BackgroundFit::Tile => {
+                let tw = tsz.x.max(16.0);
+                let th = tsz.y.max(16.0);
+                let cols = (rect.width() / tw).ceil() as i32;
+                let rows = (rect.height() / th).ceil() as i32;
+                for r in 0..rows.min(16) {
+                    for c in 0..cols.min(16) {
+                        let min = egui::pos2(rect.left() + c as f32 * tw, rect.top() + r as f32 * th);
+                        let tile_r = egui::Rect::from_min_size(min, egui::vec2(tw, th));
+                        painter.image(
+                            tex.id(),
+                            tile_r,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
+                    }
+                }
+            }
+        }
+
+        let scrim_a = self.active.backgrounds.scrim_opacity.clamp(0.0, 0.96);
+        if scrim_a > 0.01 {
+            let base_bg = to_color32(&self.active.colors.panel_bg);
+            painter.rect_filled(rect, 0.0, color_with_alpha(base_bg, scrim_a));
         }
     }
 
@@ -212,9 +403,11 @@ impl ThemeManager {
             ThemeMode::Light => egui::Visuals::light(),
         };
 
-        let bg_panel = to_color32(&t.colors.panel_bg);
-        let bg_surface = to_color32(&t.colors.surface_bg);
-        let bg_alt = to_color32(&t.colors.surface_alt);
+        let bg_panel = color_with_alpha(to_color32(&t.colors.panel_bg), t.opacity.panel_bg_alpha);
+        let bg_window = color_with_alpha(to_color32(&t.colors.panel_bg), t.opacity.window_alpha);
+        let bg_surface = color_with_alpha(to_color32(&t.colors.surface_bg), t.opacity.surface_alpha);
+        let bg_alt = color_with_alpha(to_color32(&t.colors.surface_alt), t.opacity.surface_alpha);
+        let hover_bg = optional_color32(&t.colors.hover_fill, bg_alt);
         let border = to_color32(&t.colors.border);
         let border_strong = to_color32(&t.colors.border_strong);
         let text_primary = to_color32(&t.colors.text_primary);
@@ -222,15 +415,20 @@ impl ThemeManager {
         let accent_hover = to_color32(&t.colors.accent_hover);
         let sel_fill = to_color32(&t.colors.selection_fill);
         let sel_stroke = to_color32(&t.colors.selection_stroke);
-        let rounding = t.metrics.rounding.clamp(0.0, 12.0) as u8;
+        let danger = to_color32(&t.colors.danger);
+        let rounding = t.metrics.rounding.clamp(0.0, 14.0) as u8;
+        let btn_rounding = t.metrics.button_rounding.clamp(0.0, 14.0) as u8;
+        let win_rounding = t.metrics.window_rounding.clamp(0.0, 16.0) as u8;
         let bw = t.metrics.border_width.clamp(0.5, 3.0);
 
         visuals.panel_fill = bg_panel;
-        visuals.window_fill = bg_panel;
+        visuals.window_fill = bg_window;
         visuals.extreme_bg_color = to_color32(&t.colors.canvas_bg);
         visuals.faint_bg_color = bg_alt;
         visuals.override_text_color = Some(text_primary);
-        visuals.window_corner_radius = egui::CornerRadius::same(rounding);
+        visuals.error_fg_color = danger;
+        visuals.warn_fg_color = to_color32(&t.colors.warning);
+        visuals.window_corner_radius = egui::CornerRadius::same(win_rounding);
         visuals.window_stroke = egui::Stroke::new(bw, border_strong);
         visuals.selection.bg_fill = sel_fill;
         visuals.selection.stroke = egui::Stroke::new(1.0, sel_stroke);
@@ -245,28 +443,28 @@ impl ThemeManager {
         visuals.widgets.inactive.weak_bg_fill = bg_alt;
         visuals.widgets.inactive.bg_stroke = egui::Stroke::new(bw, border);
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text_primary);
-        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(rounding);
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(btn_rounding);
 
-        visuals.widgets.hovered.bg_fill = bg_alt;
-        visuals.widgets.hovered.weak_bg_fill = bg_alt;
+        visuals.widgets.hovered.bg_fill = hover_bg;
+        visuals.widgets.hovered.weak_bg_fill = hover_bg;
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(bw, accent_hover);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, text_primary);
-        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(rounding);
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(btn_rounding);
 
         visuals.widgets.active.bg_fill = accent;
         visuals.widgets.active.weak_bg_fill = accent;
         visuals.widgets.active.bg_stroke = egui::Stroke::new(bw, accent_hover);
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-        visuals.widgets.active.corner_radius = egui::CornerRadius::same(rounding);
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(btn_rounding);
 
         visuals.widgets.open.bg_fill = bg_alt;
         visuals.widgets.open.bg_stroke = egui::Stroke::new(bw, border_strong);
-        visuals.widgets.open.corner_radius = egui::CornerRadius::same(rounding);
+        visuals.widgets.open.corner_radius = egui::CornerRadius::same(btn_rounding);
 
         ctx.set_visuals(visuals);
 
         let mut style = (*ctx.global_style()).clone();
-        style.spacing.item_spacing = egui::vec2(t.metrics.spacing, t.metrics.spacing * 0.75);
+        style.spacing.item_spacing = egui::vec2(t.metrics.spacing, t.metrics.item_spacing_y.max(2.0));
         style.spacing.window_margin = egui::Margin::same(t.metrics.panel_padding as i8);
         let ui_sz = t.typography.ui_font_size.clamp(9.0, 28.0);
         let mono_sz = t.typography.mono_font_size.clamp(9.0, 26.0);
@@ -311,18 +509,37 @@ impl ThemeManager {
         t.colors.panel_bg.hash(&mut h);
         t.colors.surface_bg.hash(&mut h);
         t.colors.surface_alt.hash(&mut h);
+        t.colors.toolbar_bg.hash(&mut h);
         t.colors.canvas_bg.hash(&mut h);
         t.colors.border.hash(&mut h);
         t.colors.border_strong.hash(&mut h);
         t.colors.text_primary.hash(&mut h);
+        t.colors.text_muted.hash(&mut h);
         t.colors.accent.hash(&mut h);
         t.colors.accent_hover.hash(&mut h);
         t.colors.selection_fill.hash(&mut h);
         t.colors.selection_stroke.hash(&mut h);
+        t.colors.danger.hash(&mut h);
+        t.colors.warning.hash(&mut h);
+        t.colors.success.hash(&mut h);
+        t.colors.hover_fill.hash(&mut h);
+        t.colors.header_bg.hash(&mut h);
+        t.colors.tab_active_bg.hash(&mut h);
+        t.colors.tab_inactive_bg.hash(&mut h);
+        t.colors.danger_hover.hash(&mut h);
         t.metrics.rounding.to_bits().hash(&mut h);
+        t.metrics.button_rounding.to_bits().hash(&mut h);
+        t.metrics.card_rounding.to_bits().hash(&mut h);
+        t.metrics.window_rounding.to_bits().hash(&mut h);
         t.metrics.border_width.to_bits().hash(&mut h);
         t.metrics.spacing.to_bits().hash(&mut h);
+        t.metrics.item_spacing_y.to_bits().hash(&mut h);
         t.metrics.panel_padding.to_bits().hash(&mut h);
+        t.opacity.panel_bg_alpha.to_bits().hash(&mut h);
+        t.opacity.surface_alpha.to_bits().hash(&mut h);
+        t.opacity.toolbar_alpha.to_bits().hash(&mut h);
+        t.opacity.window_alpha.to_bits().hash(&mut h);
+        t.opacity.tab_bar_alpha.to_bits().hash(&mut h);
         t.typography.ui_font_family.hash(&mut h);
         t.typography.mono_font_family.hash(&mut h);
         t.typography.ui_font_size.to_bits().hash(&mut h);

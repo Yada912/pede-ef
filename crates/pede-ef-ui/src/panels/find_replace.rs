@@ -3,24 +3,22 @@ use crate::state::{
     AppState, FindMatch, FindMatchMode, FindPageScope, FindTargetKind,
 };
 use crate::theme::to_color32;
+use crate::widgets::panel_empty_state;
 use eframe::egui;
 use pede_ef_render::{ObjectStyleUpdate, ObjectTransform, VisualObjectKind, VisualPageObject};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn show_find_replace_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let accent = to_color32(&state.theme.active.colors.accent);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        draw_icon(ui.painter(), rect, IconKind::Search, accent);
-        ui.heading("Find & Replace");
-    });
 
     if state.handle.is_none() || state.cached_pdf_bytes.is_none() {
-        ui.separator();
-        ui.label("Open a PDF to search and replace text, images, or vector objects.");
+        panel_empty_state(
+            ui,
+            "No PDF Open",
+            "Open a PDF to search and replace text, images, or vector objects.",
+        );
         return;
     }
-    ui.separator();
 
     // Target selector
     ui.horizontal(|ui| {

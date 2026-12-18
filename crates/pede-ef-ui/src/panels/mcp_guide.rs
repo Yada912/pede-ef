@@ -1,4 +1,5 @@
 use crate::canvas::copy_text_to_clipboard;
+use crate::icons::{danger_icon_button, IconKind};
 use crate::state::AppState;
 use crate::theme::to_color32;
 use eframe::egui;
@@ -146,7 +147,9 @@ pub fn show_mcp_guide_panel(ui: &mut egui::Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.label("Filter tools:");
                 ui.text_edit_singleline(&mut state.mcp_filter);
-                if !state.mcp_filter.is_empty() && ui.small_button("×").clicked() {
+                if !state.mcp_filter.is_empty()
+                    && danger_icon_button(ui, IconKind::Close, 18.0, "Clear tool filter").clicked()
+                {
                     state.mcp_filter.clear();
                 }
             });

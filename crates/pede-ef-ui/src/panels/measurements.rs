@@ -1,20 +1,15 @@
 use crate::canvas::copy_text_to_clipboard;
-use crate::icons::{draw_icon, icon_button, small_icon_button, IconKind};
+use crate::icons::{icon_button, small_icon_button, IconKind};
 use crate::state::{ActiveTool, AppState, MeasureEndpoint, RulerUnit};
 use crate::theme::to_color32;
+use crate::widgets::{panel_empty_state, panel_section_card, panel_toolbar_bar};
 use eframe::egui;
 use pede_ef_render::AlignEdge;
 
 pub fn show_measurements_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let accent = to_color32(&state.theme.active.colors.accent);
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        draw_icon(ui.painter(), r, IconKind::Ruler, accent);
-        ui.heading("Measurements");
-    });
-    ui.separator();
 
-    ui.horizontal_wrapped(|ui| {
+    panel_toolbar_bar(ui, |ui| {
         let m_active = state.active_tool == ActiveTool::Measure;
         if small_icon_button(
             ui,
@@ -61,43 +56,46 @@ pub fn show_measurements_panel(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
 
-    ui.separator();
-    ui.strong("Align Selected Measurement to Object");
-    ui.horizontal_wrapped(|ui| {
-        ui.small("Point:");
-        ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::Start, "Start");
-        ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::End, "End");
-        ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::Both, "Both");
-    });
-
-    let has_meas = state.selected_measure_id.is_some();
-    let has_obj = state.selection_union_bounds_pt().is_some();
-    let can_align = has_meas && has_obj;
-    ui.add_enabled_ui(can_align, |ui| {
+    panel_section_card(ui, "Align Selected Measurement to Object", |ui| {
         ui.horizontal_wrapped(|ui| {
-            for (ic, edge, tip) in [
-                (IconKind::AlignLeft, AlignEdge::Left, "Align point to object Left edge (Alt+A)"),
-                (IconKind::AlignCenterH, AlignEdge::CenterH, "Align point to object Horizontal Center (Alt+H)"),
-                (IconKind::AlignRight, AlignEdge::Right, "Align point to object Right edge (Alt+D)"),
-                (IconKind::AlignTop, AlignEdge::Top, "Align point to object Top edge (Alt+W)"),
-                (IconKind::AlignCenterV, AlignEdge::CenterV, "Align point to object Vertical Center (Alt+V)"),
-                (IconKind::AlignBottom, AlignEdge::Bottom, "Align point to object Bottom edge (Alt+S)"),
-            ] {
-                if icon_button(ui, ic, 22.0, false, accent, tip).clicked() {
-                    if state.align_selected_measurement_to_object(edge) {
-                        state.log(format!("Aligned measurement ({:?}) to object", edge));
+            ui.small("Point:");
+            ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::Start, "Start");
+            ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::End, "End");
+            ui.selectable_value(&mut state.measure_align_endpoint, MeasureEndpoint::Both, "Both");
+        });
+
+        let has_meas = state.selected_measure_id.is_some();
+        let has_obj = state.selection_union_bounds_pt().is_some();
+        let can_align = has_meas && has_obj;
+        ui.add_enabled_ui(can_align, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (ic, edge, tip) in [
+                    (IconKind::AlignLeft, AlignEdge::Left, "Align point to object Left edge (Alt+A)"),
+                    (IconKind::AlignCenterH, AlignEdge::CenterH, "Align point to object Horizontal Center (Alt+H)"),
+                    (IconKind::AlignRight, AlignEdge::Right, "Align point to object Right edge (Alt+D)"),
+                    (IconKind::AlignTop, AlignEdge::Top, "Align point to object Top edge (Alt+W)"),
+                    (IconKind::AlignCenterV, AlignEdge::CenterV, "Align point to object Vertical Center (Alt+V)"),
+                    (IconKind::AlignBottom, AlignEdge::Bottom, "Align point to object Bottom edge (Alt+S)"),
+                ] {
+                    if icon_button(ui, ic, 22.0, false, accent, tip).clicked() {
+                        if state.align_selected_measurement_to_object(edge) {
+                            state.log(format!("Aligned measurement ({:?}) to object", edge));
+                        }
                     }
                 }
-            }
+            });
         });
+        if !can_align {
+            ui.small("Select both a measurement below and a canvas object, then click Align or press Alt+W/A/S/D/H/V.");
+        }
     });
-    if !can_align {
-        ui.small("Tip: select both a measurement below and a canvas object, then click Align or press Alt+W/A/S/D/H/V.");
-    }
 
-    ui.separator();
     if state.measure_segments.is_empty() {
-        ui.weak("No measurements yet. Activate Measure (M) and click two points on a page.");
+        panel_empty_state(
+            ui,
+            "No measurements yet",
+            "Activate Measure (M) and click two points on a page.",
+        );
         return;
     }
 

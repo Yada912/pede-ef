@@ -38,6 +38,10 @@ fn mod_manifest_discovery_works() {
         themes: vec!["themes/custom.json".into()],
         tools: vec![],
         panels: vec![],
+        shortcuts: vec![],
+        actions: vec![],
+        background_images: Default::default(),
+        enabled_by_default: true,
         wasm_entry: None,
     };
     fs::write(
@@ -46,10 +50,35 @@ fn mod_manifest_discovery_works() {
     )
     .unwrap();
 
+    // Also drop a single-file JSON mod directly inside mods_dir
+    let single_manifest = serde_json::json!({
+        "id": "single-drop",
+        "name": "Single Drop Mod",
+        "version": "1.0.0",
+        "actions": [{
+            "id": "open_tables",
+            "label": "Open Tables",
+            "steps": ["focus_tables"]
+        }]
+    });
+    fs::write(
+        dir.join("single-drop.json"),
+        serde_json::to_string_pretty(&single_manifest).unwrap(),
+    )
+    .unwrap();
+
     let found = discover_mods(&dir);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].manifest.id, "sample-mod");
-    assert_eq!(found[0].resolved_themes.len(), 1);
+    assert_eq!(found.len(), 2);
+    let sample = found.iter().find(|m| m.manifest.id == "sample-mod").unwrap();
+    assert_eq!(sample.resolved_themes.len(), 1);
+    assert!(found.iter().any(|m| m.manifest.id == "single-drop"));
+
+    // Verify new ThemeSpec opacity/background defaults deserialize & validate
+    assert!((dark.opacity.panel_bg_alpha - 1.0).abs() < 1e-6);
+    assert_eq!(PanelId::Tables.title(), "Tables & Sheets");
+    assert_eq!(PanelId::Formulas.title(), "Formulas");
+    assert_eq!(PanelId::Codes.title(), "QR & Barcodes");
+    assert_eq!(PanelId::Shortcuts.title(), "Shortcuts");
 
     let _ = fs::remove_dir_all(&dir);
 }

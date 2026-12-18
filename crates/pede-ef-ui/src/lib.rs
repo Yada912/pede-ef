@@ -5,6 +5,7 @@ pub mod icons;
 pub mod layout;
 pub mod panels;
 pub mod print;
+pub mod shortcuts;
 pub mod state;
 pub mod theme;
 pub mod watermark;

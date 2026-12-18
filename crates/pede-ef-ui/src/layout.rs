@@ -13,9 +13,144 @@ pub struct PoppedPanelState {
     pub size: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PanelOpenTarget {
+    #[default]
+    DefaultDock,
+    PopOutWindow,
+    DockLeft,
+    DockRight,
+    DockTop,
+    DockBottom,
+    DockCenter,
+}
+
+impl PanelOpenTarget {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            PanelOpenTarget::DefaultDock => "Auto",
+            PanelOpenTarget::PopOutWindow => "Win",
+            PanelOpenTarget::DockLeft => "L",
+            PanelOpenTarget::DockRight => "R",
+            PanelOpenTarget::DockTop => "T",
+            PanelOpenTarget::DockBottom => "B",
+            PanelOpenTarget::DockCenter => "C",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelOpenTarget::DefaultDock => "Default Dock",
+            PanelOpenTarget::PopOutWindow => "Pop-Out Window",
+            PanelOpenTarget::DockLeft => "Left Dock",
+            PanelOpenTarget::DockRight => "Right Dock",
+            PanelOpenTarget::DockTop => "Top Dock",
+            PanelOpenTarget::DockBottom => "Bottom Dock",
+            PanelOpenTarget::DockCenter => "Center (with Canvas)",
+        }
+    }
+
+    pub fn all() -> &'static [PanelOpenTarget] {
+        &[
+            PanelOpenTarget::DefaultDock,
+            PanelOpenTarget::PopOutWindow,
+            PanelOpenTarget::DockLeft,
+            PanelOpenTarget::DockRight,
+            PanelOpenTarget::DockTop,
+            PanelOpenTarget::DockBottom,
+            PanelOpenTarget::DockCenter,
+        ]
+    }
+
+    /// Explicit placement options selectable in the View / Panels menu.
+    pub fn placement_buttons() -> &'static [PanelOpenTarget] {
+        &[
+            PanelOpenTarget::DockLeft,
+            PanelOpenTarget::DockRight,
+            PanelOpenTarget::DockTop,
+            PanelOpenTarget::DockBottom,
+            PanelOpenTarget::DockCenter,
+            PanelOpenTarget::PopOutWindow,
+        ]
+    }
+}
+
+pub fn default_dock_target_for(panel: PanelId) -> PanelOpenTarget {
+    match panel {
+        PanelId::Toolbar => PanelOpenTarget::DockTop,
+        PanelId::Pages | PanelId::Layers => PanelOpenTarget::DockLeft,
+        PanelId::Console | PanelId::Mcp => PanelOpenTarget::DockBottom,
+        PanelId::Find | PanelId::Codes => PanelOpenTarget::PopOutWindow,
+        PanelId::Canvas => PanelOpenTarget::DockCenter,
+        _ => PanelOpenTarget::DockRight,
+    }
+}
+
+pub fn default_popout_size(panel: PanelId) -> [f32; 2] {
+    match panel {
+        PanelId::Toolbar => [540.0, 82.0],
+        PanelId::Console => [680.0, 260.0],
+        PanelId::Find => [440.0, 440.0],
+        PanelId::Codes => [460.0, 560.0],
+        PanelId::Tables => [640.0, 480.0],
+        PanelId::Formulas => [520.0, 460.0],
+        PanelId::Shortcuts => [540.0, 520.0],
+        _ => [370.0, 560.0],
+    }
+}
+
+pub fn predict_target_rect(
+    dock_area_rect: egui::Rect,
+    panel: PanelId,
+    target: PanelOpenTarget,
+    panel_rects: &BTreeMap<PanelId, egui::Rect>,
+) -> egui::Rect {
+    let base = if dock_area_rect.width() > 20.0 && dock_area_rect.height() > 20.0 {
+        dock_area_rect
+    } else {
+        egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(1280.0, 760.0))
+    };
+    let resolved = if target == PanelOpenTarget::DefaultDock {
+        default_dock_target_for(panel)
+    } else {
+        target
+    };
+    match resolved {
+        PanelOpenTarget::DockLeft | PanelOpenTarget::DefaultDock => {
+            let w = (base.width() * 0.22).clamp(180.0, 360.0);
+            egui::Rect::from_min_max(base.left_top(), egui::pos2(base.left() + w, base.bottom()))
+        }
+        PanelOpenTarget::DockRight => {
+            let w = (base.width() * 0.25).clamp(220.0, 420.0);
+            egui::Rect::from_min_max(egui::pos2(base.right() - w, base.top()), base.right_bottom())
+        }
+        PanelOpenTarget::DockTop => {
+            let frac = if panel == PanelId::Toolbar { 0.09 } else { 0.15 };
+            let h = (base.height() * frac).clamp(64.0, 180.0);
+            egui::Rect::from_min_max(base.left_top(), egui::pos2(base.right(), base.top() + h))
+        }
+        PanelOpenTarget::DockBottom => {
+            let h = (base.height() * 0.24).clamp(130.0, 280.0);
+            egui::Rect::from_min_max(egui::pos2(base.left(), base.bottom() - h), base.right_bottom())
+        }
+        PanelOpenTarget::DockCenter => panel_rects
+            .get(&PanelId::Canvas)
+            .copied()
+            .unwrap_or_else(|| base.shrink2(egui::vec2(base.width() * 0.18, base.height() * 0.12))),
+        PanelOpenTarget::PopOutWindow => {
+            let [pw, ph] = default_popout_size(panel);
+            let max_area = base.shrink(24.0);
+            let w = pw.min(max_area.width().max(180.0));
+            let h = ph.min(max_area.height().max(140.0));
+            egui::Rect::from_center_size(base.center(), egui::vec2(w, h))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutAction {
     FocusOrOpen(PanelId),
+    OpenWithTarget(PanelId, PanelOpenTarget),
     OpenFindWindow,
     PopOut(PanelId),
     DockBack(PanelId),
@@ -59,7 +194,7 @@ impl WorkspaceLayout {
         );
         let [center, _top] = dock_state
             .main_surface_mut()
-            .split_above(center, 0.11, vec![PanelId::Toolbar]);
+            .split_above(center, 0.085, vec![PanelId::Toolbar]);
         let [_center, _bottom] = dock_state
             .main_surface_mut()
             .split_below(center, 0.78, vec![PanelId::Console, PanelId::Mcp]);
@@ -124,16 +259,36 @@ impl WorkspaceLayout {
         if let Some(tab_path) = self.dock_state.find_tab(&panel) {
             self.dock_state.remove_tab(tab_path);
         }
-        let default_size = match panel {
-            PanelId::Toolbar => [520.0, 74.0],
-            PanelId::Console => [680.0, 260.0],
-            PanelId::Find => [440.0, 440.0],
-            _ => [360.0, 560.0],
-        };
+        let default_size = default_popout_size(panel);
         self.popped_out.push(PoppedPanelState {
             panel,
             size: default_size,
         });
+    }
+
+    pub fn dock_leaf_rect_for(
+        &self,
+        panel: PanelId,
+        panel_rects: &BTreeMap<PanelId, egui::Rect>,
+    ) -> Option<(egui::Rect, Option<PanelId>)> {
+        if let Some(&r) = panel_rects.get(&panel) {
+            return Some((r, None));
+        }
+        let tp = self.dock_state.find_tab(&panel)?;
+        if let egui_dock::Node::Leaf(leaf) = &self.dock_state[tp.surface][tp.node] {
+            for &sib in &leaf.tabs {
+                if sib != panel {
+                    if let Some(&r) = panel_rects.get(&sib) {
+                        return Some((r, Some(sib)));
+                    }
+                }
+            }
+            if leaf.rect.width() > 4.0 && leaf.rect.height() > 4.0 {
+                let sib = leaf.tabs.iter().copied().find(|&t| t != panel);
+                return Some((leaf.rect, sib));
+            }
+        }
+        None
     }
 
     pub fn dock_back(&mut self, panel: PanelId) {
@@ -143,6 +298,78 @@ impl WorkspaceLayout {
         }
         if self.dock_state.find_tab(&panel).is_none() {
             self.dock_state.push_to_focused_leaf(panel);
+        }
+    }
+
+    pub fn dock_panel_to_target(&mut self, panel: PanelId, target: PanelOpenTarget) {
+        if panel == PanelId::Canvas {
+            return;
+        }
+        let resolved = if target == PanelOpenTarget::DefaultDock {
+            default_dock_target_for(panel)
+        } else {
+            target
+        };
+        match resolved {
+            PanelOpenTarget::PopOutWindow => {
+                self.pop_out(panel);
+            }
+            PanelOpenTarget::DockLeft
+            | PanelOpenTarget::DockRight
+            | PanelOpenTarget::DockTop
+            | PanelOpenTarget::DockBottom
+            | PanelOpenTarget::DockCenter
+            | PanelOpenTarget::DefaultDock => {
+                self.popped_out.retain(|p| p.panel != panel);
+                if panel == PanelId::Find {
+                    self.find_docked_by_user = true;
+                }
+                if let Some(tp) = self.dock_state.find_tab(&panel) {
+                    self.dock_state.remove_tab(tp);
+                }
+                if resolved == PanelOpenTarget::DockCenter {
+                    if let Some(tab_path) = self.dock_state.find_tab(&PanelId::Canvas) {
+                        self.dock_state.main_surface_mut()[tab_path.node].append_tab(panel);
+                        if let Some(tp) = self.dock_state.find_tab(&panel) {
+                            let _ = self.dock_state.set_active_tab(tp);
+                        }
+                    } else {
+                        self.dock_state.push_to_focused_leaf(panel);
+                    }
+                    return;
+                }
+                let surface = self.dock_state.main_surface_mut();
+                match resolved {
+                    PanelOpenTarget::DockLeft => {
+                        surface.split_left(NodeIndex::root(), 0.22, vec![panel]);
+                    }
+                    PanelOpenTarget::DockRight | PanelOpenTarget::DefaultDock => {
+                        surface.split_right(NodeIndex::root(), 0.75, vec![panel]);
+                    }
+                    PanelOpenTarget::DockTop => {
+                        let frac = if panel == PanelId::Toolbar { 0.085 } else { 0.14 };
+                        surface.split_above(NodeIndex::root(), frac, vec![panel]);
+                    }
+                    PanelOpenTarget::DockBottom => {
+                        surface.split_below(NodeIndex::root(), 0.76, vec![panel]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn open_panel_with_target(&mut self, panel: PanelId, target: PanelOpenTarget) {
+        if target == PanelOpenTarget::PopOutWindow {
+            self.pop_out(panel);
+        } else if self.is_visible(panel) {
+            if self.is_popped_out(panel) && target != PanelOpenTarget::DefaultDock {
+                self.dock_panel_to_target(panel, target);
+            } else {
+                self.focus_or_open(panel);
+            }
+        } else {
+            self.dock_panel_to_target(panel, target);
         }
     }
 
@@ -167,6 +394,7 @@ impl WorkspaceLayout {
     pub fn apply_action(&mut self, action: LayoutAction) {
         match action {
             LayoutAction::FocusOrOpen(p) => self.focus_or_open(p),
+            LayoutAction::OpenWithTarget(p, t) => self.open_panel_with_target(p, t),
             LayoutAction::OpenFindWindow => self.open_find_panel(),
             LayoutAction::PopOut(p) => self.pop_out(p),
             LayoutAction::DockBack(p) => self.dock_back(p),
@@ -296,12 +524,32 @@ impl<'a> TabViewer for DockViewer<'a> {
 pub fn show_dock_area(
     ui: &mut egui::Ui,
     layout: &mut WorkspaceLayout,
+    spec: &pede_ef_plugin_api::ThemeSpec,
     render_panel: &mut dyn FnMut(&mut egui::Ui, PanelId, bool),
     panel_rects: &mut BTreeMap<PanelId, egui::Rect>,
 ) {
     let mut pop_out_requests = Vec::new();
     let mut close_requests = Vec::new();
-    let style = Style::from_egui(ui.style().as_ref());
+    let mut style = Style::from_egui(ui.style().as_ref());
+    let danger_col = crate::theme::to_color32(&spec.colors.danger);
+    let danger_hover = crate::theme::optional_color32(&spec.colors.danger_hover, danger_col);
+    style.buttons.close_tab_active_color = danger_hover;
+    style.buttons.close_tab_bg_fill = danger_col.linear_multiply(0.22);
+    style.buttons.close_all_tabs_active_color = danger_hover;
+    style.buttons.close_all_tabs_bg_fill = danger_col.linear_multiply(0.22);
+    let tab_bar_bg = crate::theme::color_with_alpha(
+        crate::theme::optional_color32(
+            &spec.colors.tab_inactive_bg,
+            crate::theme::to_color32(&spec.colors.toolbar_bg),
+        ),
+        spec.opacity.tab_bar_alpha,
+    );
+    style.tab_bar.bg_fill = tab_bar_bg;
+    style.tab_bar.height = spec.metrics.tab_bar_height.clamp(18.0, 34.0);
+    style.tab.tab_body.bg_fill = crate::theme::color_with_alpha(
+        crate::theme::to_color32(&spec.colors.panel_bg),
+        spec.opacity.panel_bg_alpha,
+    );
 
     {
         let mut viewer = DockViewer {
@@ -336,7 +584,7 @@ pub fn show_dock_area(
             .with_inner_size(entry.size);
         ui.ctx().show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
             if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
-                if entry.panel == PanelId::Find {
+                if matches!(entry.panel, PanelId::Find | PanelId::Codes) {
                     close_popout_list.push(entry.panel);
                 } else {
                     dock_back_list.push(entry.panel);
@@ -380,5 +628,38 @@ pub fn show_dock_area(
     }
     for p in close_popout_list {
         layout.popped_out.retain(|e| e.panel != p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_panel_with_target_supports_popout_and_edge_docking() {
+        let mut l = WorkspaceLayout::preset_default();
+        l.open_panel_with_target(PanelId::Codes, PanelOpenTarget::PopOutWindow);
+        assert!(l.is_popped_out(PanelId::Codes));
+        assert!(l.is_visible(PanelId::Codes));
+
+        l.open_panel_with_target(PanelId::Tables, PanelOpenTarget::DockBottom);
+        assert!(!l.is_popped_out(PanelId::Tables));
+        assert!(l.is_visible(PanelId::Tables));
+
+        assert_eq!(default_dock_target_for(PanelId::Pages), PanelOpenTarget::DockLeft);
+        assert_eq!(default_dock_target_for(PanelId::Console), PanelOpenTarget::DockBottom);
+        assert_eq!(default_dock_target_for(PanelId::Codes), PanelOpenTarget::PopOutWindow);
+
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let rects = BTreeMap::new();
+        let left_r = predict_target_rect(area, PanelId::Tables, PanelOpenTarget::DockLeft, &rects);
+        let right_r = predict_target_rect(area, PanelId::Tables, PanelOpenTarget::DockRight, &rects);
+        assert!(left_r.left() < right_r.left());
+
+        l.dock_panel_to_target(PanelId::Tables, PanelOpenTarget::PopOutWindow);
+        assert!(l.is_popped_out(PanelId::Tables));
+        l.dock_panel_to_target(PanelId::Tables, PanelOpenTarget::DockLeft);
+        assert!(!l.is_popped_out(PanelId::Tables));
+        assert!(l.dock_state.find_tab(&PanelId::Tables).is_some());
     }
 }

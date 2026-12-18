@@ -85,6 +85,12 @@ pub enum IconKind {
     Ruler,
     RealScale,
     BoxOcr,
+    Close,
+    Table,
+    Formula,
+    Keyboard,
+    Mods,
+    BoxScan,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -671,13 +677,86 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             painter.line_segment([p(0.72, 0.36), p(0.72, 0.64)], st);
         }
         IconKind::BoxOcr => {
-            // Dashed viewfinder brackets + inner text lines (PowerToys-style Box OCR)
+            // Dashed viewfinder brackets + inner text lines
             painter.line(vec![p(0.12, 0.34), p(0.12, 0.12), p(0.34, 0.12)], st);
             painter.line(vec![p(0.66, 0.12), p(0.88, 0.12), p(0.88, 0.34)], st);
             painter.line(vec![p(0.88, 0.66), p(0.88, 0.88), p(0.66, 0.88)], st);
             painter.line(vec![p(0.34, 0.88), p(0.12, 0.88), p(0.12, 0.66)], st);
             painter.line_segment([p(0.28, 0.40), p(0.72, 0.40)], st);
             painter.line_segment([p(0.28, 0.58), p(0.62, 0.58)], st);
+        }
+        IconKind::Close => {
+            painter.line_segment([p(0.22, 0.22), p(0.78, 0.78)], st);
+            painter.line_segment([p(0.78, 0.22), p(0.22, 0.78)], st);
+        }
+        IconKind::Table => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.16), p(0.88, 0.84)),
+                CornerRadius::same(1),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([p(0.12, 0.38), p(0.88, 0.38)], st);
+            painter.line_segment([p(0.12, 0.62), p(0.88, 0.62)], st);
+            painter.line_segment([p(0.42, 0.16), p(0.42, 0.84)], st);
+            painter.line_segment([p(0.68, 0.16), p(0.68, 0.84)], st);
+        }
+        IconKind::Formula => {
+            // Geometric sigma symbol
+            let pts = vec![
+                p(0.78, 0.26),
+                p(0.78, 0.16),
+                p(0.22, 0.16),
+                p(0.56, 0.50),
+                p(0.22, 0.84),
+                p(0.78, 0.84),
+                p(0.78, 0.72),
+            ];
+            painter.line(pts, st);
+        }
+        IconKind::Keyboard => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.24), p(0.92, 0.78)),
+                CornerRadius::same(2),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            for nx in [0.22, 0.38, 0.54, 0.70] {
+                painter.rect_filled(
+                    Rect::from_center_size(p(nx, 0.40), Vec2::splat(w * 0.08)),
+                    CornerRadius::ZERO,
+                    color,
+                );
+            }
+            painter.line_segment([p(0.28, 0.62), p(0.72, 0.62)], st);
+        }
+        IconKind::Mods => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.16, 0.30), p(0.76, 0.86)),
+                CornerRadius::same(2),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.36, 0.12), p(0.58, 0.30)),
+                CornerRadius::same(1),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.76, 0.48), p(0.92, 0.68)),
+                CornerRadius::same(1),
+                color,
+            );
+        }
+        IconKind::BoxScan => {
+            painter.line(vec![p(0.10, 0.32), p(0.10, 0.10), p(0.32, 0.10)], st);
+            painter.line(vec![p(0.68, 0.10), p(0.90, 0.10), p(0.90, 0.32)], st);
+            painter.line(vec![p(0.90, 0.68), p(0.90, 0.90), p(0.68, 0.90)], st);
+            painter.line(vec![p(0.32, 0.90), p(0.10, 0.90), p(0.10, 0.68)], st);
+            painter.line_segment([p(0.26, 0.34), p(0.26, 0.66)], st);
+            painter.line_segment([p(0.42, 0.34), p(0.42, 0.66)], st);
+            painter.line_segment([p(0.56, 0.34), p(0.56, 0.66)], st);
+            painter.line_segment([p(0.74, 0.34), p(0.74, 0.66)], st);
         }
     }
 }
@@ -690,29 +769,48 @@ pub fn icon_button(
     accent: Color32,
     tooltip: &str,
 ) -> egui::Response {
+    let is_danger = matches!(kind, IconKind::Trash | IconKind::Close);
+    let danger_col = ui.visuals().error_fg_color;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&resp, active);
-        let fill = if active {
+        let fill = if is_danger && resp.hovered() {
+            danger_col.linear_multiply(0.24)
+        } else if active {
             accent.linear_multiply(0.26)
         } else if resp.hovered() {
             visuals.bg_fill
         } else {
             Color32::TRANSPARENT
         };
-        let border = if active {
+        let border = if is_danger && resp.hovered() {
+            Stroke::new(1.2, danger_col)
+        } else if active {
             Stroke::new(1.0, accent)
         } else if resp.hovered() {
-            visuals.bg_stroke
+            Stroke::new(1.0, visuals.bg_stroke.color)
         } else {
             Stroke::NONE
         };
         ui.painter()
             .rect(rect, CornerRadius::same(4), fill, border, egui::StrokeKind::Inside);
-        let fg = if active { accent } else { ui.visuals().text_color() };
+        let fg = if is_danger && resp.hovered() {
+            danger_col
+        } else if active {
+            accent
+        } else {
+            ui.visuals().text_color()
+        };
         draw_icon(ui.painter(), rect, kind, fg);
     }
-    resp.on_hover_text(tooltip)
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
 }
 
 pub fn tool_button(
@@ -732,10 +830,15 @@ pub fn tool_button(
     let total_w = pad_x * 2.0 + icon_sz + 5.0 + galley.size().x;
     let h = ui.spacing().interact_size.y.max(24.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&resp, active);
         let fill = if active {
             accent.linear_multiply(0.25)
+        } else if resp.hovered() {
+            visuals.bg_fill
         } else {
             visuals.weak_bg_fill
         };
@@ -769,6 +872,8 @@ pub fn small_icon_button(
     accent: Color32,
     tooltip: &str,
 ) -> egui::Response {
+    let is_danger = matches!(kind, IconKind::Trash | IconKind::Close);
+    let danger_col = ui.visuals().error_fg_color;
     let icon_sz = 12.0;
     let font_id = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui
@@ -779,21 +884,36 @@ pub fn small_icon_button(
     let total_w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
     let h = 21.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&resp, active);
-        let fill = if active {
+        let fill = if is_danger && resp.hovered() {
+            danger_col.linear_multiply(0.24)
+        } else if active {
             accent.linear_multiply(0.24)
+        } else if resp.hovered() {
+            visuals.bg_fill
         } else {
             visuals.weak_bg_fill
         };
-        let stroke = if active {
+        let stroke = if is_danger && resp.hovered() {
+            Stroke::new(1.1, danger_col)
+        } else if active {
             Stroke::new(1.0, accent)
         } else {
             visuals.bg_stroke
         };
         ui.painter()
             .rect(rect, CornerRadius::same(3), fill, stroke, egui::StrokeKind::Inside);
-        let fg = if active { accent } else { visuals.fg_stroke.color };
+        let fg = if is_danger && resp.hovered() {
+            danger_col
+        } else if active {
+            accent
+        } else {
+            visuals.fg_stroke.color
+        };
         let icon_rect = Rect::from_center_size(
             Pos2::new(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
             Vec2::splat(icon_sz),
@@ -812,4 +932,14 @@ pub fn small_icon_button(
     } else {
         resp.on_hover_text(tooltip)
     }
+}
+
+pub fn danger_icon_button(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    size: f32,
+    tooltip: &str,
+) -> egui::Response {
+    let danger_col = ui.visuals().error_fg_color;
+    icon_button(ui, kind, size, false, danger_col, tooltip)
 }
