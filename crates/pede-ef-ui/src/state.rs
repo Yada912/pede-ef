@@ -190,7 +190,145 @@ pub fn default_panel_open_targets() -> BTreeMap<PanelId, PanelOpenTarget> {
     let mut m = BTreeMap::new();
     m.insert(PanelId::Find, PanelOpenTarget::PopOutWindow);
     m.insert(PanelId::Codes, PanelOpenTarget::PopOutWindow);
+    m.insert(PanelId::Scanner, PanelOpenTarget::PopOutWindow);
     m
+}
+
+pub struct StagedScanPage {
+    pub id: u64,
+    pub raw: image::RgbaImage,
+    pub options: pede_ef_core::ops::scan::ScanProcessOptions,
+    pub preview_tex: Option<egui::TextureHandle>,
+    pub thumb_tex: Option<egui::TextureHandle>,
+    pub preview_dirty: bool,
+    pub label: String,
+}
+
+pub struct ScannerPanelState {
+    pub devices: Vec<crate::webcam::WebcamDevice>,
+    pub devices_scanned: bool,
+    pub selected_device: usize,
+    pub resolution: crate::webcam::WebcamResolutionPreset,
+    pub session: Option<crate::webcam::WebcamSession>,
+    pub last_frame_seq: u64,
+    pub latest_raw_frame: Option<image::RgbaImage>,
+    pub recent_live_frames: std::collections::VecDeque<image::RgbaImage>,
+    pub multi_frame_denoise: bool,
+    pub live_tex: Option<egui::TextureHandle>,
+    pub live_preview_tex: Option<egui::TextureHandle>,
+    pub live_options: pede_ef_core::ops::scan::ScanProcessOptions,
+    pub show_grid: bool,
+    pub show_position_guide: bool,
+    pub guide_landscape: bool,
+    pub auto_quad_locked: bool,
+    pub auto_track_quad: bool,
+    pub manual_quad_override: bool,
+    pub preview_enhanced_live: bool,
+    pub auto_capture: bool,
+    pub prev_motion_luma: Vec<u8>,
+    pub steady_since: Option<std::time::Instant>,
+    pub last_auto_capture: Option<std::time::Instant>,
+    pub steady_progress: f32,
+    pub detect_frame_counter: u32,
+    pub staged_pages: Vec<StagedScanPage>,
+    pub selected_staged_idx: Option<usize>,
+    pub next_page_id: u64,
+    pub insert_target: u8,
+    pub run_ocr_after_insert: bool,
+    pub status_error: Option<String>,
+    pub status_info: Option<String>,
+}
+
+impl Default for ScannerPanelState {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            devices_scanned: false,
+            selected_device: 0,
+            resolution: crate::webcam::WebcamResolutionPreset::FullHd1080,
+            session: None,
+            last_frame_seq: 0,
+            latest_raw_frame: None,
+            recent_live_frames: std::collections::VecDeque::with_capacity(6),
+            multi_frame_denoise: false,
+            live_tex: None,
+            live_preview_tex: None,
+            live_options: pede_ef_core::ops::scan::ScanProcessOptions::default(),
+            show_grid: true,
+            show_position_guide: true,
+            guide_landscape: false,
+            auto_quad_locked: false,
+            auto_track_quad: true,
+            manual_quad_override: false,
+            preview_enhanced_live: false,
+            auto_capture: false,
+            prev_motion_luma: Vec::new(),
+            steady_since: None,
+            last_auto_capture: None,
+            steady_progress: 0.0,
+            detect_frame_counter: 0,
+            staged_pages: Vec::new(),
+            selected_staged_idx: None,
+            next_page_id: 1,
+            insert_target: 0,
+            run_ocr_after_insert: false,
+            status_error: None,
+            status_info: None,
+        }
+    }
+}
+
+impl ScannerPanelState {
+    pub fn is_streaming(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.is_running())
+    }
+
+    pub fn stop_camera(&mut self) {
+        if let Some(mut s) = self.session.take() {
+            s.stop();
+        }
+        self.recent_live_frames.clear();
+        self.auto_quad_locked = false;
+        self.steady_since = None;
+        self.steady_progress = 0.0;
+    }
+
+    pub fn refresh_devices(&mut self) {
+        self.devices_scanned = true;
+        match crate::webcam::list_webcams() {
+            Ok(list) => {
+                self.devices = list;
+                if self.selected_device >= self.devices.len() {
+                    self.selected_device = 0;
+                }
+                self.status_error = None;
+            }
+            Err(e) => {
+                self.devices.clear();
+                self.selected_device = 0;
+                self.status_error = Some(e);
+            }
+        }
+    }
+
+    pub fn capture_image(
+        &mut self,
+        img: image::RgbaImage,
+        opts: pede_ef_core::ops::scan::ScanProcessOptions,
+        label: String,
+    ) {
+        let id = self.next_page_id;
+        self.next_page_id += 1;
+        self.staged_pages.push(StagedScanPage {
+            id,
+            raw: img,
+            options: opts,
+            preview_tex: None,
+            thumb_tex: None,
+            preview_dirty: true,
+            label,
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -811,8 +949,9 @@ pub struct AppState {
     pub formula_export_format: FormulaFormat,
     pub next_formula_id: u64,
 
-    // Dedicated QR / Barcode panel
+    // Dedicated QR / Barcode panel & Webcam Scanner studio
     pub codes_state: CodesPanelState,
+    pub scanner_state: ScannerPanelState,
 
     // Multi-page visual inspection & cross-page selection + Box region capture
     pub page_visual_cache: HashMap<(u64, usize), PageVisualLayout>,
@@ -1142,6 +1281,7 @@ impl AppState {
             formula_export_format: FormulaFormat::Latex,
             next_formula_id: 1,
             codes_state: CodesPanelState::default(),
+            scanner_state: ScannerPanelState::default(),
             page_visual_cache: HashMap::new(),
             multi_page_selection: BTreeMap::new(),
             box_region_drag_start_pt: None,

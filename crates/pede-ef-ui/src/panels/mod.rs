@@ -10,6 +10,7 @@ pub mod layers;
 pub mod mcp_guide;
 pub mod measurements;
 pub mod pages;
+pub mod scanner;
 pub mod shortcuts;
 pub mod tables;
 pub mod toolbar;
@@ -40,6 +41,7 @@ pub fn render_panel_contents(ui: &mut egui::Ui, state: &mut AppState, panel: Pan
         PanelId::Tables => tables::show_tables_panel(ui, state),
         PanelId::Formulas => formulas::show_formulas_panel(ui, state),
         PanelId::Codes => codes::show_codes_panel(ui, state),
+        PanelId::Scanner => scanner::show_scanner_panel(ui, state),
         PanelId::Shortcuts => shortcuts::show_shortcuts_panel(ui, state),
         PanelId::Settings => console_settings::show_settings_panel(ui, state),
         PanelId::Mcp => mcp_guide::show_mcp_guide_panel(ui, state),

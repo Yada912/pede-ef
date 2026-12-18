@@ -91,6 +91,7 @@ pub enum IconKind {
     Keyboard,
     Mods,
     BoxScan,
+    Camera,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -757,6 +758,14 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             painter.line_segment([p(0.42, 0.34), p(0.42, 0.66)], st);
             painter.line_segment([p(0.56, 0.34), p(0.56, 0.66)], st);
             painter.line_segment([p(0.74, 0.34), p(0.74, 0.66)], st);
+        }
+        IconKind::Camera => {
+            let body = Rect::from_min_max(p(0.10, 0.28), p(0.90, 0.84));
+            painter.rect_stroke(body, CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            let hump = vec![p(0.32, 0.28), p(0.39, 0.16), p(0.61, 0.16), p(0.68, 0.28)];
+            painter.line(hump, st);
+            painter.circle_stroke(p(0.50, 0.56), w.min(h) * 0.17, st);
+            painter.circle_filled(p(0.77, 0.39), (sw * 0.8).max(1.3), color);
         }
     }
 }

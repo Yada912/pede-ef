@@ -78,6 +78,7 @@ fn mod_manifest_discovery_works() {
     assert_eq!(PanelId::Tables.title(), "Tables & Sheets");
     assert_eq!(PanelId::Formulas.title(), "Formulas");
     assert_eq!(PanelId::Codes.title(), "QR & Barcodes");
+    assert_eq!(PanelId::Scanner.title(), "Webcam Scanner");
     assert_eq!(PanelId::Shortcuts.title(), "Shortcuts");
 
     let _ = fs::remove_dir_all(&dir);

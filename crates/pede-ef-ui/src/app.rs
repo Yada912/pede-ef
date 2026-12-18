@@ -185,6 +185,10 @@ impl PedeEfApp {
                             self.state.focus_panel(PanelId::Codes);
                             ui.close();
                         }
+                        if ui.button("Webcam PDF Scanner...").clicked() {
+                            self.state.focus_panel(PanelId::Scanner);
+                            ui.close();
+                        }
                         if ui.button("Keyboard Shortcuts...").clicked() {
                             self.state.focus_panel(PanelId::Shortcuts);
                             ui.close();
@@ -768,6 +772,36 @@ impl PedeEfApp {
             return;
         }
 
+        if over_panel(PanelId::Scanner) {
+            let mut added = 0usize;
+            for p in dropped {
+                if is_img(p) {
+                    if let Ok(bytes) = std::fs::read(p) {
+                        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            let rgba = dyn_img.to_rgba8();
+                            let mut opts = self.state.scanner_state.live_options.clone();
+                            opts.flip_horizontal = false;
+                            if let Some(q) = pede_ef_core::ops::scan::detect_document_quad(&rgba) {
+                                opts.quad = q;
+                            }
+                            let label = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "Photo".into());
+                            self.state.scanner_state.capture_image(rgba, opts, label);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+            if added > 0 {
+                self.state.scanner_state.selected_staged_idx =
+                    Some(self.state.scanner_state.staged_pages.len() - 1);
+                self.state.log(format!("Loaded {added} dropped image(s) into Webcam Scanner"));
+            }
+            return;
+        }
+
         if over_panel(PanelId::Clipboard) {
             for p in dropped {
                 let name = p
@@ -932,6 +966,11 @@ impl eframe::App for PedeEfApp {
         self.state.poll_render_worker(&ctx);
         self.state.poll_ocr_worker();
         self.state.poll_box_ocr_worker();
+        if self.state.scanner_state.is_streaming()
+            && !self.state.layout.is_visible(PanelId::Scanner)
+        {
+            self.state.scanner_state.stop_camera();
+        }
 
         // Route dropped files cleanly to the hovered surface / modal
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {

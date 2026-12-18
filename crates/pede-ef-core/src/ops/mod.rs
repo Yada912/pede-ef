@@ -12,6 +12,7 @@ pub mod links;
 pub mod merge;
 pub mod metadata;
 pub mod pages;
+pub mod scan;
 pub mod sign;
 pub mod svg;
 pub mod tables;

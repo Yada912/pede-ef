@@ -9,6 +9,7 @@ pub mod shortcuts;
 pub mod state;
 pub mod theme;
 pub mod watermark;
+pub mod webcam;
 pub mod widgets;
 
 use app::PedeEfApp;
