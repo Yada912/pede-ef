@@ -932,6 +932,38 @@ fn render_view_actions_group(ui: &mut egui::Ui, state: &mut AppState, vertical: 
         state.print_state.refresh_printers();
         state.show_print_modal = true;
     }
+    ui.separator();
+    let present_resp = if vertical {
+        icon_button(
+            ui,
+            IconKind::Present,
+            24.0,
+            false,
+            accent,
+            "Start Fullscreen Presentation (F5 from Slide 1, Shift+F5 from current slide)",
+        )
+    } else {
+        tool_button(
+            ui,
+            IconKind::Present,
+            "Present",
+            false,
+            accent,
+            "Start Fullscreen Presentation (F5 from Slide 1, Shift+F5 from current slide)",
+        )
+    };
+    if present_resp.clicked() {
+        let shift_down = ui.ctx().input(|i| i.modifiers.shift);
+        state.start_presentation(shift_down);
+    }
+    let (fs_ic, fs_tip) = if state.window_fullscreen {
+        (IconKind::ExitFullscreen, "Exit Fullscreen (F11)")
+    } else {
+        (IconKind::Fullscreen, "Toggle Fullscreen (F11)")
+    };
+    if icon_button(ui, fs_ic, 22.0, state.window_fullscreen, accent, fs_tip).clicked() {
+        state.toggle_fullscreen();
+    }
 }
 
 fn render_dock_group(ui: &mut egui::Ui, state: &mut AppState, accent: egui::Color32) {

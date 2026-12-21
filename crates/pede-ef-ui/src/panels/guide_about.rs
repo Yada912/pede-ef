@@ -47,6 +47,9 @@ pub enum SearchCommandId {
     Redo,
     ZoomReset,
     RealScaleZoom,
+    ToggleFullscreen,
+    PresentFromStart,
+    PresentFromCurrent,
     ToggleRulers,
     CalibrateScreen,
     LayoutSingle,
@@ -700,6 +703,30 @@ pub const SEARCH_COMMANDS: &[SearchCommandSpec] = &[
         requires_doc: false,
     },
     SearchCommandSpec {
+        id: SearchCommandId::ToggleFullscreen,
+        label: "Toggle Fullscreen",
+        category: "View",
+        shortcut: "F11",
+        description: "Switch the application window between fullscreen and normal mode",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::PresentFromStart,
+        label: "Present from Slide 1",
+        category: "View",
+        shortcut: "F5",
+        description: "Enter fullscreen Presentation (Slideshow) mode starting at page 1",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
+        id: SearchCommandId::PresentFromCurrent,
+        label: "Present from Current Slide",
+        category: "View",
+        shortcut: "Shift+F5",
+        description: "Enter fullscreen Presentation (Slideshow) mode from the active page",
+        requires_doc: false,
+    },
+    SearchCommandSpec {
         id: SearchCommandId::OpenUserGuide,
         label: "Open User Guide & Examples",
         category: "Help",
@@ -815,6 +842,9 @@ pub fn execute_search_command(id: SearchCommandId, state: &mut AppState, ctx: &e
             state.last_zoom_change_time = Some(std::time::Instant::now());
             state.log(format!("Set 1:1 physical scale ({:.1}%)", rz * 100.0));
         }
+        SearchCommandId::ToggleFullscreen => state.toggle_fullscreen(),
+        SearchCommandId::PresentFromStart => state.start_presentation(false),
+        SearchCommandId::PresentFromCurrent => state.start_presentation(true),
         SearchCommandId::ToggleRulers => {
             state.show_rulers = !state.show_rulers;
             state.save_display_prefs();
@@ -908,6 +938,9 @@ pub fn execute_command_id(state: &mut AppState, cmd_id: &str) {
         "tool_select" | "ToolSelect" => state.active_tool = ActiveTool::Select,
         "tool_pan" | "ToolPan" => state.active_tool = ActiveTool::Pan,
         "tool_measure" | "ToolMeasure" => state.active_tool = ActiveTool::Measure,
+        "toggle_fullscreen" | "ToggleFullscreen" => state.toggle_fullscreen(),
+        "present_start" | "PresentFromStart" => state.start_presentation(false),
+        "present_current" | "PresentFromCurrent" => state.start_presentation(true),
         other => {
             if let Some(spec) = SEARCH_COMMANDS.iter().find(|s| format!("{:?}", s.id) == other) {
                 match spec.id {
@@ -952,6 +985,9 @@ fn execute_search_command_headless(id: SearchCommandId, state: &mut AppState) {
         SearchCommandId::FocusCodes => state.focus_panel(PanelId::Codes),
         SearchCommandId::FocusShortcuts => state.focus_panel(PanelId::Shortcuts),
         SearchCommandId::FocusSettings => state.focus_panel(PanelId::Settings),
+        SearchCommandId::ToggleFullscreen => state.toggle_fullscreen(),
+        SearchCommandId::PresentFromStart => state.start_presentation(false),
+        SearchCommandId::PresentFromCurrent => state.start_presentation(true),
         _ => {}
     }
 }
@@ -1495,5 +1531,8 @@ mod tests {
         assert!(filter_search_commands("formula").iter().any(|c| c.label.contains("Formula")));
         assert!(filter_search_commands("qr").iter().any(|c| c.label.contains("QR")));
         assert!(filter_search_commands("shortcut").iter().any(|c| c.label.contains("Shortcuts")));
+        assert!(filter_search_commands("fullscreen").iter().any(|c| c.label.contains("Fullscreen")));
+        assert!(filter_search_commands("F5").iter().any(|c| c.label.contains("Present from Slide 1")));
+        assert!(filter_search_commands("Shift+F5").iter().any(|c| c.label.contains("Present from Current Slide")));
     }
 }

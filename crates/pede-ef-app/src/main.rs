@@ -15,6 +15,18 @@ struct Cli {
     #[arg(long)]
     theme: Option<PathBuf>,
 
+    /// Launch the window in OS fullscreen mode
+    #[arg(short = 'f', long)]
+    fullscreen: bool,
+
+    /// Launch directly into fullscreen Presentation (Slideshow) mode
+    #[arg(short = 'p', long)]
+    present: bool,
+
+    /// Starting slide/page number (1-based) when launching in Presentation mode
+    #[arg(long, value_name = "PAGE")]
+    slide: Option<usize>,
+
     /// Run headless as an MCP (Model Context Protocol) server over stdio
     #[arg(long)]
     mcp: bool,
@@ -32,5 +44,11 @@ fn main() -> anyhow::Result<()> {
         return rt.block_on(pede_ef_mcp::run_stdio());
     }
 
-    pede_ef_ui::run_gui(cli.file, cli.theme)
+    pede_ef_ui::run_gui_with_options(pede_ef_ui::LaunchOptions {
+        initial_file: cli.file,
+        initial_theme: cli.theme,
+        fullscreen: cli.fullscreen,
+        present: cli.present,
+        start_slide: cli.slide,
+    })
 }

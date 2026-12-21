@@ -91,6 +91,15 @@ pub enum IconKind {
     Keyboard,
     Mods,
     BoxScan,
+    Present,
+    Fullscreen,
+    ExitFullscreen,
+    Laser,
+    Pen,
+    Highlighter,
+    Eraser,
+    BlackScreen,
+    Timer,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -757,6 +766,127 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             painter.line_segment([p(0.42, 0.34), p(0.42, 0.66)], st);
             painter.line_segment([p(0.56, 0.34), p(0.56, 0.66)], st);
             painter.line_segment([p(0.74, 0.34), p(0.74, 0.66)], st);
+        }
+        IconKind::Present => {
+            // Projection screen with play triangle and tripod stand
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.14), p(0.92, 0.68)),
+                CornerRadius::same(2),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([p(0.04, 0.14), p(0.96, 0.14)], st);
+            painter.line_segment([p(0.50, 0.68), p(0.50, 0.88)], st);
+            painter.line_segment([p(0.50, 0.72), p(0.28, 0.90)], st);
+            painter.line_segment([p(0.50, 0.72), p(0.72, 0.90)], st);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(0.42, 0.28), p(0.42, 0.54), p(0.65, 0.41)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Fullscreen => {
+            // Four outward corner arrows
+            painter.line(vec![p(0.12, 0.36), p(0.12, 0.12), p(0.36, 0.12)], st);
+            painter.line(vec![p(0.64, 0.12), p(0.88, 0.12), p(0.88, 0.36)], st);
+            painter.line(vec![p(0.88, 0.64), p(0.88, 0.88), p(0.64, 0.88)], st);
+            painter.line(vec![p(0.36, 0.88), p(0.12, 0.88), p(0.12, 0.64)], st);
+            painter.line_segment([p(0.13, 0.13), p(0.34, 0.34)], st);
+            painter.line_segment([p(0.87, 0.13), p(0.66, 0.34)], st);
+            painter.line_segment([p(0.87, 0.87), p(0.66, 0.66)], st);
+            painter.line_segment([p(0.13, 0.87), p(0.34, 0.66)], st);
+        }
+        IconKind::ExitFullscreen => {
+            // Four inward corner brackets
+            painter.line(vec![p(0.12, 0.34), p(0.34, 0.34), p(0.34, 0.12)], st);
+            painter.line(vec![p(0.66, 0.12), p(0.66, 0.34), p(0.88, 0.34)], st);
+            painter.line(vec![p(0.88, 0.66), p(0.66, 0.66), p(0.66, 0.88)], st);
+            painter.line(vec![p(0.34, 0.88), p(0.34, 0.66), p(0.12, 0.66)], st);
+        }
+        IconKind::Laser => {
+            // Center glowing dot with 4 short radial rays
+            painter.circle_filled(c, w.min(h) * 0.14, color);
+            painter.circle_stroke(c, w.min(h) * 0.25, Stroke::new(sw * 0.75, color));
+            painter.line_segment([p(0.50, 0.08), p(0.50, 0.21)], st);
+            painter.line_segment([p(0.50, 0.79), p(0.50, 0.92)], st);
+            painter.line_segment([p(0.08, 0.50), p(0.21, 0.50)], st);
+            painter.line_segment([p(0.79, 0.50), p(0.92, 0.50)], st);
+        }
+        IconKind::Pen => {
+            // Angled stylus / pen body with nib
+            painter.line(
+                vec![
+                    p(0.18, 0.82),
+                    p(0.24, 0.60),
+                    p(0.70, 0.14),
+                    p(0.86, 0.30),
+                    p(0.40, 0.76),
+                    p(0.18, 0.82),
+                ],
+                st,
+            );
+            painter.line_segment([p(0.60, 0.24), p(0.76, 0.40)], st);
+        }
+        IconKind::Highlighter => {
+            // Wide chisel marker + highlight strip underneath
+            painter.line(
+                vec![
+                    p(0.26, 0.66),
+                    p(0.68, 0.18),
+                    p(0.86, 0.34),
+                    p(0.44, 0.82),
+                    p(0.26, 0.66),
+                ],
+                st,
+            );
+            painter.line_segment([p(0.14, 0.84), p(0.40, 0.84)], Stroke::new(sw * 1.4, color));
+            painter.line_segment([p(0.48, 0.84), p(0.86, 0.84)], Stroke::new(sw * 0.9, color));
+        }
+        IconKind::Eraser => {
+            // Angled eraser block with divider band and baseline
+            painter.line(
+                vec![
+                    p(0.18, 0.62),
+                    p(0.54, 0.20),
+                    p(0.84, 0.46),
+                    p(0.52, 0.84),
+                    p(0.32, 0.84),
+                    p(0.18, 0.62),
+                ],
+                st,
+            );
+            painter.line_segment([p(0.36, 0.42), p(0.66, 0.68)], st);
+            painter.line_segment([p(0.14, 0.84), p(0.88, 0.84)], st);
+        }
+        IconKind::BlackScreen => {
+            // Darkened monitor frame with diagonal slash
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.10, 0.18), p(0.90, 0.72)),
+                CornerRadius::same(2),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.16, 0.24), p(0.84, 0.66)),
+                CornerRadius::same(1),
+                color.linear_multiply(0.35),
+            );
+            painter.line_segment([p(0.14, 0.14), p(0.86, 0.76)], st);
+            painter.line_segment([p(0.36, 0.84), p(0.64, 0.84)], st);
+            painter.line_segment([p(0.50, 0.72), p(0.50, 0.84)], st);
+        }
+        IconKind::Timer => {
+            // Minimal stopwatch circle with crown and two hands
+            let center = p(0.50, 0.54);
+            let rad = w.min(h) * 0.34;
+            painter.circle_stroke(center, rad, st);
+            painter.line_segment([p(0.40, 0.12), p(0.60, 0.12)], st);
+            painter.line_segment([p(0.50, 0.12), p(0.50, 0.20)], st);
+            painter.line_segment([center, Pos2::new(center.x, center.y - rad * 0.58)], st);
+            painter.line_segment(
+                [center, Pos2::new(center.x + rad * 0.45, center.y + rad * 0.16)],
+                st,
+            );
         }
     }
 }

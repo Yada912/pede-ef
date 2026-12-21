@@ -1,4 +1,5 @@
 use crate::layout::{LayoutAction, PanelOpenTarget, ToolbarEdge, WorkspaceLayout};
+use crate::presentation::{PresentationBackdrop, PresentationState, SlideTransition};
 use crate::print::PrintDialogState;
 use crate::shortcuts::ShortcutRegistry;
 use crate::theme::ThemeManager;
@@ -269,6 +270,22 @@ struct DisplayPrefs {
     panel_open_targets: BTreeMap<PanelId, PanelOpenTarget>,
     #[serde(default)]
     disabled_mods: BTreeSet<String>,
+    #[serde(default)]
+    start_fullscreen: bool,
+    #[serde(default)]
+    auto_present_on_open: bool,
+    #[serde(default)]
+    presentation_backdrop: PresentationBackdrop,
+    #[serde(default)]
+    presentation_transition: SlideTransition,
+}
+
+pub fn read_saved_start_fullscreen() -> bool {
+    let prefs_path = crate::theme::portable_root().join("display_prefs.json");
+    std::fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<DisplayPrefs>(&s).ok())
+        .is_some_and(|p| p.start_fullscreen)
 }
 
 #[cfg(target_os = "windows")]
@@ -827,6 +844,12 @@ pub struct AppState {
     pub disabled_mods: BTreeSet<String>,
     pub hovered_menu_panel: Option<(PanelId, Option<PanelOpenTarget>)>,
 
+    // Fullscreen & Presentation Mode
+    pub window_fullscreen: bool,
+    pub start_fullscreen: bool,
+    pub auto_present_on_open: bool,
+    pub presentation: PresentationState,
+
     // UI / Themes / Mods / Logs
     pub theme: ThemeManager,
     pub layout: WorkspaceLayout,
@@ -840,6 +863,16 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(initial_file: Option<&Path>, initial_theme: Option<&Path>) -> Self {
+        Self::new_with_options(&crate::LaunchOptions {
+            initial_file: initial_file.map(|p| p.to_path_buf()),
+            initial_theme: initial_theme.map(|p| p.to_path_buf()),
+            ..Default::default()
+        })
+    }
+
+    pub fn new_with_options(opts: &crate::LaunchOptions) -> Self {
+        let initial_file = opts.initial_file.as_deref();
+        let initial_theme = opts.initial_theme.as_deref();
         let root = crate::theme::portable_root();
         let mods = discover_mods(&root.join("mods"));
         let theme = ThemeManager::new(initial_theme, &mods);
@@ -860,6 +893,10 @@ impl AppState {
             show_guide_on_startup,
             panel_open_targets,
             disabled_mods,
+            start_fullscreen,
+            auto_present_on_open,
+            presentation_backdrop,
+            presentation_transition,
         ) = if let Some(p) = saved_prefs {
             (
                 p.show_rulers,
@@ -868,6 +905,10 @@ impl AppState {
                 p.show_guide_on_startup,
                 p.panel_open_targets,
                 p.disabled_mods,
+                p.start_fullscreen,
+                p.auto_present_on_open,
+                p.presentation_backdrop,
+                p.presentation_transition,
             )
         } else {
             (
@@ -877,8 +918,15 @@ impl AppState {
                 true,
                 default_panel_open_targets(),
                 BTreeSet::new(),
+                false,
+                false,
+                PresentationBackdrop::default(),
+                SlideTransition::default(),
             )
         };
+        let mut presentation = PresentationState::default();
+        presentation.backdrop = presentation_backdrop;
+        presentation.transition = presentation_transition;
         let mut shortcuts = ShortcutRegistry::load_or_default(&root.join("shortcuts.json"));
         for m in &mods {
             if !disabled_mods.contains(&m.manifest.id) {
@@ -1151,6 +1199,10 @@ impl AppState {
             panel_open_targets,
             disabled_mods,
             hovered_menu_panel: None,
+            window_fullscreen: false,
+            start_fullscreen,
+            auto_present_on_open,
+            presentation,
             theme,
             visible_panels_snapshot: layout.visible_panels(),
             pending_layout_actions: Vec::new(),
@@ -1163,6 +1215,20 @@ impl AppState {
 
         if let Some(p) = initial_file {
             state.open_path(p);
+        }
+
+        let launch_present = opts.present || (initial_file.is_some() && auto_present_on_open);
+        if launch_present {
+            state.show_guide_modal = false;
+            if let Some(slide_one_based) = opts.start_slide {
+                if state.page_count() > 0 {
+                    let target = slide_one_based.saturating_sub(1).min(state.page_count() - 1);
+                    state.set_active_page_fast_presentation(target);
+                }
+            }
+            state.start_presentation(opts.start_slide.is_some());
+        } else if opts.fullscreen || start_fullscreen {
+            state.window_fullscreen = true;
         }
         state
     }
@@ -1443,6 +1509,17 @@ impl AppState {
         self.clear_transient_selection();
         self.bump_revision();
         self.refresh_page_inspection();
+        if self.presentation.active {
+            self.presentation.clear_all_annotations();
+            self.presentation.blank = crate::presentation::ScreenBlank::None;
+            self.presentation.show_grid = false;
+            self.presentation.zoom_multiplier = 1.0;
+            self.presentation.pan_offset = egui::Vec2::ZERO;
+            self.presentation.cached_links_page = None;
+            self.presentation.cached_links.clear();
+            self.presentation.reset_timer();
+            self.presentation.last_slide_change_at = Some(Instant::now());
+        }
         self.log(log_msg);
     }
 
@@ -2531,6 +2608,58 @@ impl AppState {
         }
     }
 
+    pub fn set_active_page_fast_presentation(&mut self, idx: usize) {
+        let count = self.page_count();
+        if count == 0 {
+            return;
+        }
+        let clamped = idx.min(count - 1);
+        if clamped != self.active_page {
+            self.active_page = clamped;
+            let rev = self.doc_revision;
+            let has_cached = self.textures.keys().any(|&(r, p, _)| r == rev && p == clamped);
+            if !has_cached {
+                self.last_page_texture = None;
+            }
+            self.core_inspection_dirty = true;
+            self.presentation.cached_links_page = None;
+        }
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        self.window_fullscreen = !self.window_fullscreen;
+        if self.window_fullscreen {
+            self.log("Entered fullscreen mode (F11 to exit)");
+        } else {
+            self.log("Exited fullscreen mode");
+        }
+    }
+
+    pub fn start_presentation(&mut self, from_current_page: bool) {
+        if !self.presentation.active {
+            let prev_fs = self.window_fullscreen;
+            self.presentation.enter(prev_fs);
+        }
+        self.window_fullscreen = true;
+        self.show_guide_modal = false;
+        self.ribbon_search_open = false;
+        self.presentation.cached_links_page = None;
+        if !from_current_page && self.page_count() > 0 {
+            self.set_active_page_fast_presentation(0);
+        }
+        self.log("Started Presentation Mode (Esc to exit, G for slide grid)");
+    }
+
+    pub fn exit_presentation(&mut self) {
+        if !self.presentation.active {
+            return;
+        }
+        let restore_fs = self.presentation.exit();
+        self.window_fullscreen = restore_fs;
+        self.refresh_page_inspection();
+        self.log("Exited Presentation Mode");
+    }
+
     pub fn real_size_zoom(&self, pixels_per_point: f32) -> f32 {
         let zcfg = &self.theme.active.zoom;
         let ppp = pixels_per_point.max(0.25);
@@ -2546,6 +2675,10 @@ impl AppState {
             show_guide_on_startup: self.show_guide_on_startup,
             panel_open_targets: self.panel_open_targets.clone(),
             disabled_mods: self.disabled_mods.clone(),
+            start_fullscreen: self.start_fullscreen,
+            auto_present_on_open: self.auto_present_on_open,
+            presentation_backdrop: self.presentation.backdrop,
+            presentation_transition: self.presentation.transition,
         };
         if let Ok(json) = serde_json::to_string_pretty(&prefs) {
             let _ = std::fs::write(prefs_path, json);

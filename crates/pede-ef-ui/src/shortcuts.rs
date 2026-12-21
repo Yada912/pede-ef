@@ -349,6 +349,9 @@ impl ShortcutRegistry {
                 def_entry("edit.paste_style", "Paste Text Style", "Edit", "paste_style", true, true, false, "V"),
                 def_entry("edit.inline_text", "Edit Selected Text Inline", "Edit", "inline_edit", false, false, false, "Enter"),
                 // View & Search
+                def_entry("view.fullscreen", "Toggle Fullscreen", "View", "toggle_fullscreen", false, false, false, "F11"),
+                def_entry("view.present_start", "Present from Slide 1", "View", "present_start", false, false, false, "F5"),
+                def_entry("view.present_current", "Present from Current Slide", "View", "present_current", false, false, true, "F5"),
                 def_entry("view.command_search", "Command Search", "View", "ribbon_search", true, false, false, "K"),
                 def_entry("view.find", "Find & Replace", "View", "find_replace", true, false, false, "F"),
                 def_entry("view.zoom_fit", "Zoom Reset 100% (Shift+1)", "View", "zoom_100_1", false, false, true, "1"),
@@ -512,6 +515,9 @@ mod tests {
     fn shortcut_registry_custom_conflict_and_roundtrip() {
         let mut reg = ShortcutRegistry::default_bindings();
         assert_eq!(reg.chord_label("file.open"), "Ctrl+O");
+        assert_eq!(reg.chord_label("view.fullscreen"), "F11");
+        assert_eq!(reg.chord_label("view.present_start"), "F5");
+        assert_eq!(reg.chord_label("view.present_current"), "Shift+F5");
 
         let conflict_chord = KeyChord::new(true, false, false, "O");
         let conflicts = reg.find_conflicts("custom.x", &conflict_chord);

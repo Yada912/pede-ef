@@ -296,6 +296,21 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut AppState) {
                                 state.open_path(&p);
                             }
                         }
+                        if ui
+                            .button("Open & Present...")
+                            .on_hover_text("Open a PDF and immediately start fullscreen Presentation Mode")
+                            .clicked()
+                        {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("PDF / Project", &["pdf", "pedeef"])
+                                .pick_file()
+                            {
+                                state.open_path(&p);
+                                if state.handle.is_some() {
+                                    state.start_presentation(false);
+                                }
+                            }
+                        }
                         if ui.button("New Blank PDF").clicked() {
                             state.new_blank_pdf();
                         }
@@ -738,6 +753,23 @@ fn show_document_view_bar(ui: &mut egui::Ui, state: &mut AppState, accent: egui:
                     .clicked()
                 {
                     state.show_calibrate_modal = true;
+                }
+                ui.separator();
+                if ui
+                    .add_enabled_ui(has_doc, |ui| {
+                        small_icon_button(
+                            ui,
+                            IconKind::Present,
+                            "Present",
+                            false,
+                            accent,
+                            "Present from current page (Shift+F5) · F5 for Slide 1",
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    state.start_presentation(true);
                 }
             });
         });

@@ -510,6 +510,63 @@ pub fn show_settings_panel(ui: &mut egui::Ui, state: &mut AppState) {
         {
             state.save_display_prefs();
         }
+        ui.add_space(4.0);
+        ui.strong("Presentation & Fullscreen");
+        if ui
+            .checkbox(
+                &mut state.start_fullscreen,
+                "Launch in Fullscreen by default",
+            )
+            .on_hover_text("Open pede-ef directly in OS fullscreen mode on startup")
+            .changed()
+        {
+            state.save_display_prefs();
+        }
+        if ui
+            .checkbox(
+                &mut state.auto_present_on_open,
+                "Auto-start Presentation when opening PDF from CLI",
+            )
+            .on_hover_text("When launched with a PDF file argument, jump straight into fullscreen Presentation Mode")
+            .changed()
+        {
+            state.save_display_prefs();
+        }
+        egui::Grid::new("presentation_defaults_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Default Backdrop:");
+                egui::ComboBox::from_id_salt("settings_pres_backdrop_combo")
+                    .selected_text(state.presentation.backdrop.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for b in crate::presentation::PresentationBackdrop::ALL {
+                            if ui
+                                .selectable_value(&mut state.presentation.backdrop, b, b.label())
+                                .changed()
+                            {
+                                state.save_display_prefs();
+                            }
+                        }
+                    });
+                ui.end_row();
+                ui.label("Default Transition:");
+                egui::ComboBox::from_id_salt("settings_pres_transition_combo")
+                    .selected_text(state.presentation.transition.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for t in crate::presentation::SlideTransition::ALL {
+                            if ui
+                                .selectable_value(&mut state.presentation.transition, t, t.label())
+                                .changed()
+                            {
+                                state.save_display_prefs();
+                            }
+                        }
+                    });
+                ui.end_row();
+            });
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if small_icon_button(
                 ui,

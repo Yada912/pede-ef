@@ -1,5 +1,5 @@
 use crate::branding::{show_small_logotype};
-use crate::icons::{icon_button, IconKind};
+use crate::icons::{icon_button, small_icon_button, IconKind};
 use crate::layout::{predict_target_rect, show_dock_area, PanelOpenTarget, WorkspaceLayout};
 use crate::panels::pages::show_merge_modal;
 use crate::panels::render_panel_contents;
@@ -26,15 +26,27 @@ pub struct PedeEfApp {
     panel_rects: BTreeMap<PanelId, egui::Rect>,
     dock_area_rect: egui::Rect,
     last_pointer_pos: Option<egui::Pos2>,
+    applied_fullscreen: bool,
 }
 
 impl PedeEfApp {
     pub fn new(initial_file: Option<&Path>, initial_theme: Option<&Path>) -> Self {
+        Self::new_with_options(&crate::LaunchOptions {
+            initial_file: initial_file.map(|p| p.to_path_buf()),
+            initial_theme: initial_theme.map(|p| p.to_path_buf()),
+            ..Default::default()
+        })
+    }
+
+    pub fn new_with_options(opts: &crate::LaunchOptions) -> Self {
+        let state = AppState::new_with_options(opts);
+        let applied_fullscreen = state.window_fullscreen;
         Self {
-            state: AppState::new(initial_file, initial_theme),
+            state,
             panel_rects: BTreeMap::new(),
             dock_area_rect: egui::Rect::NOTHING,
             last_pointer_pos: None,
+            applied_fullscreen,
         }
     }
 
@@ -202,6 +214,24 @@ impl PedeEfApp {
 
                     ui.menu_button("View / Panels", |ui| {
                         ui.set_min_width(340.0);
+                        if ui.button("Start Presentation (F5)").clicked() {
+                            self.state.start_presentation(false);
+                            ui.close();
+                        }
+                        if ui.button("Present from Current Page (Shift+F5)").clicked() {
+                            self.state.start_presentation(true);
+                            ui.close();
+                        }
+                        let fs_label = if self.state.window_fullscreen {
+                            "Exit Fullscreen (F11)"
+                        } else {
+                            "Toggle Fullscreen (F11)"
+                        };
+                        if ui.button(fs_label).clicked() {
+                            self.state.toggle_fullscreen();
+                            ui.close();
+                        }
+                        ui.separator();
                         ui.small("Hover any panel row or button to preview area (including closed panels):");
                         ui.horizontal(|ui| {
                             ui.small(egui::RichText::new("Panel").weak());
@@ -342,6 +372,37 @@ impl PedeEfApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small(&self.state.theme.active.name);
+                        let accent = to_color32(&self.state.theme.active.colors.accent);
+                        let (fs_icon, fs_tip) = if self.state.window_fullscreen {
+                            (IconKind::ExitFullscreen, "Exit Fullscreen (F11)")
+                        } else {
+                            (IconKind::Fullscreen, "Toggle Fullscreen (F11)")
+                        };
+                        if small_icon_button(
+                            ui,
+                            fs_icon,
+                            "",
+                            self.state.window_fullscreen,
+                            accent,
+                            fs_tip,
+                        )
+                        .clicked()
+                        {
+                            self.state.toggle_fullscreen();
+                        }
+                        if small_icon_button(
+                            ui,
+                            IconKind::Present,
+                            "Present",
+                            false,
+                            accent,
+                            "Start Fullscreen Presentation (F5 from Slide 1 / Shift+F5 from current slide)",
+                        )
+                        .clicked()
+                        {
+                            let shift_down = ui.ctx().input(|i| i.modifiers.shift);
+                            self.state.start_presentation(shift_down);
+                        }
                     });
                 });
             });
@@ -930,8 +991,12 @@ impl eframe::App for PedeEfApp {
         self.state.theme.poll_hot_reload();
         self.state.theme.apply_to_egui(&ctx);
         self.state.poll_render_worker(&ctx);
-        self.state.poll_ocr_worker();
-        self.state.poll_box_ocr_worker();
+
+        // Sync OS fullscreen state only on transitions to avoid redundant winit commands.
+        if self.state.window_fullscreen != self.applied_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.state.window_fullscreen));
+            self.applied_fullscreen = self.state.window_fullscreen;
+        }
 
         // Route dropped files cleanly to the hovered surface / modal
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -941,6 +1006,40 @@ impl eframe::App for PedeEfApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+
+        // Dedicated full-bleed Presentation Mode bypasses all editor chrome, dock panels, pop-outs, and modals.
+        let mut skip_global_shortcuts = false;
+        if self.state.presentation.active {
+            if !dropped.is_empty() {
+                for p in &dropped {
+                    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                        || p.extension().is_some_and(|e| e == "pedeef")
+                        || p.is_dir()
+                    {
+                        self.state.open_path(p);
+                        break;
+                    }
+                }
+            }
+            if !ctx.egui_wants_keyboard_input()
+                && self.state.shortcuts.is_pressed("view.fullscreen", &ctx)
+            {
+                self.state.exit_presentation();
+                skip_global_shortcuts = true;
+            } else {
+                crate::presentation::show_presentation_view(ui, &mut self.state);
+                if self.state.window_fullscreen != self.applied_fullscreen {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                        self.state.window_fullscreen,
+                    ));
+                    self.applied_fullscreen = self.state.window_fullscreen;
+                }
+                return;
+            }
+        }
+
+        self.state.poll_ocr_worker();
+        self.state.poll_box_ocr_worker();
         self.route_dropped_files(&ctx, &dropped);
 
         // Universal Copy / Cut / Paste across all non-text-input tabs (`egui-winit` turns Ctrl+C/X/V into Event::Copy/Cut/Paste)
@@ -988,7 +1087,10 @@ impl eframe::App for PedeEfApp {
         }
 
         // Global shortcuts (default + customized + mod bindings when not capturing or typing)
-        if !ctx.egui_wants_keyboard_input() && self.state.recording_shortcut_id.is_none() {
+        if !skip_global_shortcuts
+            && !ctx.egui_wants_keyboard_input()
+            && self.state.recording_shortcut_id.is_none()
+        {
             if self.state.shortcuts.is_pressed("view.find", &ctx)
                 || ctx.input(|i| {
                     (i.modifiers.ctrl || i.modifiers.command)
@@ -1020,6 +1122,12 @@ impl eframe::App for PedeEfApp {
                 self.state.undo();
             } else if self.state.shortcuts.is_pressed("edit.redo", &ctx) {
                 self.state.redo();
+            } else if self.state.shortcuts.is_pressed("view.present_current", &ctx) {
+                self.state.start_presentation(true);
+            } else if self.state.shortcuts.is_pressed("view.present_start", &ctx) {
+                self.state.start_presentation(false);
+            } else if self.state.shortcuts.is_pressed("view.fullscreen", &ctx) {
+                self.state.toggle_fullscreen();
             } else if self.state.shortcuts.is_pressed("view.command_search", &ctx) {
                 self.state.ribbon_search_focus_req = true;
             } else {
@@ -1222,6 +1330,12 @@ impl eframe::App for PedeEfApp {
                 egui::FontId::monospace(10.5),
                 egui::Color32::WHITE,
             );
+        }
+
+        // Apply any fullscreen/presentation toggle triggered by UI buttons or shortcuts on the same frame.
+        if self.state.window_fullscreen != self.applied_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.state.window_fullscreen));
+            self.applied_fullscreen = self.state.window_fullscreen;
         }
     }
 
