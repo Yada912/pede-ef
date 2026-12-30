@@ -80,7 +80,7 @@ pub fn default_dock_target_for(panel: PanelId) -> PanelOpenTarget {
         PanelId::Toolbar => PanelOpenTarget::DockTop,
         PanelId::Pages | PanelId::Layers => PanelOpenTarget::DockLeft,
         PanelId::Console | PanelId::Mcp => PanelOpenTarget::DockBottom,
-        PanelId::Find | PanelId::Codes => PanelOpenTarget::PopOutWindow,
+        PanelId::Find | PanelId::Codes | PanelId::Scanner => PanelOpenTarget::PopOutWindow,
         PanelId::Canvas => PanelOpenTarget::DockCenter,
         _ => PanelOpenTarget::DockRight,
     }
@@ -92,6 +92,7 @@ pub fn default_popout_size(panel: PanelId) -> [f32; 2] {
         PanelId::Console => [680.0, 260.0],
         PanelId::Find => [440.0, 440.0],
         PanelId::Codes => [460.0, 560.0],
+        PanelId::Scanner => [560.0, 700.0],
         PanelId::Tables => [640.0, 480.0],
         PanelId::Formulas => [520.0, 460.0],
         PanelId::Shortcuts => [540.0, 520.0],
@@ -584,7 +585,7 @@ pub fn show_dock_area(
             .with_inner_size(entry.size);
         ui.ctx().show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
             if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
-                if matches!(entry.panel, PanelId::Find | PanelId::Codes) {
+                if matches!(entry.panel, PanelId::Find | PanelId::Codes | PanelId::Scanner) {
                     close_popout_list.push(entry.panel);
                 } else {
                     dock_back_list.push(entry.panel);
@@ -649,6 +650,7 @@ mod tests {
         assert_eq!(default_dock_target_for(PanelId::Pages), PanelOpenTarget::DockLeft);
         assert_eq!(default_dock_target_for(PanelId::Console), PanelOpenTarget::DockBottom);
         assert_eq!(default_dock_target_for(PanelId::Codes), PanelOpenTarget::PopOutWindow);
+        assert_eq!(default_dock_target_for(PanelId::Scanner), PanelOpenTarget::PopOutWindow);
 
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
         let rects = BTreeMap::new();

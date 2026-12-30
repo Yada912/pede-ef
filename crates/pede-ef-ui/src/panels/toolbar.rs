@@ -730,6 +730,29 @@ fn render_scan_find_group(ui: &mut egui::Ui, state: &mut AppState, vertical: boo
         };
     }
 
+    let cam_resp = if vertical {
+        icon_button(
+            ui,
+            IconKind::Camera,
+            24.0,
+            state.is_panel_visible(PanelId::Scanner),
+            accent,
+            "Webcam PDF Scanner Studio",
+        )
+    } else {
+        tool_button(
+            ui,
+            IconKind::Camera,
+            "Webcam Scan",
+            state.is_panel_visible(PanelId::Scanner),
+            accent,
+            "Scan paper documents via webcam or photos with auto-crop & OCR",
+        )
+    };
+    if cam_resp.clicked() {
+        state.focus_panel(PanelId::Scanner);
+    }
+
     let find_resp = if vertical {
         icon_button(
             ui,

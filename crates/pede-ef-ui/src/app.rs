@@ -197,6 +197,10 @@ impl PedeEfApp {
                             self.state.focus_panel(PanelId::Codes);
                             ui.close();
                         }
+                        if ui.button("Webcam PDF Scanner...").clicked() {
+                            self.state.focus_panel(PanelId::Scanner);
+                            ui.close();
+                        }
                         if ui.button("Keyboard Shortcuts...").clicked() {
                             self.state.focus_panel(PanelId::Shortcuts);
                             ui.close();
@@ -829,6 +833,36 @@ impl PedeEfApp {
             return;
         }
 
+        if over_panel(PanelId::Scanner) {
+            let mut added = 0usize;
+            for p in dropped {
+                if is_img(p) {
+                    if let Ok(bytes) = std::fs::read(p) {
+                        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            let rgba = dyn_img.to_rgba8();
+                            let mut opts = self.state.scanner_state.live_options.clone();
+                            opts.flip_horizontal = false;
+                            if let Some(q) = pede_ef_core::ops::scan::detect_document_quad(&rgba) {
+                                opts.quad = q;
+                            }
+                            let label = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "Photo".into());
+                            self.state.scanner_state.capture_image(rgba, opts, label);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+            if added > 0 {
+                self.state.scanner_state.selected_staged_idx =
+                    Some(self.state.scanner_state.staged_pages.len() - 1);
+                self.state.log(format!("Loaded {added} dropped image(s) into Webcam Scanner"));
+            }
+            return;
+        }
+
         if over_panel(PanelId::Clipboard) {
             for p in dropped {
                 let name = p
@@ -991,7 +1025,6 @@ impl eframe::App for PedeEfApp {
         self.state.theme.poll_hot_reload();
         self.state.theme.apply_to_egui(&ctx);
         self.state.poll_render_worker(&ctx);
-
         // Sync OS fullscreen state only on transitions to avoid redundant winit commands.
         if self.state.window_fullscreen != self.applied_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.state.window_fullscreen));
@@ -1040,6 +1073,11 @@ impl eframe::App for PedeEfApp {
 
         self.state.poll_ocr_worker();
         self.state.poll_box_ocr_worker();
+        if self.state.scanner_state.is_streaming()
+            && !self.state.layout.is_visible(PanelId::Scanner)
+        {
+            self.state.scanner_state.stop_camera();
+        }
         self.route_dropped_files(&ctx, &dropped);
 
         // Universal Copy / Cut / Paste across all non-text-input tabs (`egui-winit` turns Ctrl+C/X/V into Event::Copy/Cut/Paste)
