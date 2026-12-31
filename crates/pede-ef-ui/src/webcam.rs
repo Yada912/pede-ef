@@ -271,11 +271,10 @@ mod win_mf {
                 .map_err(|e| format!("MFEnumDeviceSources failed: {e}"))?;
 
             let mut out = Vec::with_capacity(count as usize);
-            if !raw_ptr.is_null() && count > 0 {
-                let slice = std::slice::from_raw_parts(raw_ptr, count as usize);
-                for item in slice {
-                    if let Some(act) = item {
-                        out.push(act.clone());
+            if !raw_ptr.is_null() {
+                for i in 0..(count as usize) {
+                    if let Some(act) = std::ptr::read(raw_ptr.add(i)) {
+                        out.push(act);
                     }
                 }
                 CoTaskMemFree(Some(raw_ptr.cast()));

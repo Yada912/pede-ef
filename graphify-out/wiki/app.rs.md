@@ -1,60 +1,61 @@
 # app.rs
 
-> 34 nodes
+> 44 nodes
 
 ## Key Concepts
 
 - **app.rs** (29 connections) — `crates/pede-ef-ui/src/app.rs`
-- **PedeEfApp** (20 connections) — `crates/pede-ef-ui/src/app.rs`
+- **PedeEfApp** (21 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.ui()** (19 connections) — `crates/pede-ef-ui/src/app.rs`
-- **.new()** (16 connections) — `crates/pede-ef-ui/src/app.rs`
+- **.new()** (17 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.route_dropped_files()** (11 connections) — `crates/pede-ef-ui/src/app.rs`
-- **.show_menu_bar()** (9 connections) — `crates/pede-ef-ui/src/app.rs`
+- **.show_menu_bar()** (10 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.show_doc_tab_bar()** (7 connections) — `crates/pede-ef-ui/src/app.rs`
 - **show_code_scan_modal()** (7 connections) — `crates/pede-ef-ui/src/app.rs`
+- **LaunchOptions** (6 connections) — `crates/pede-ef-ui/src/lib.rs`
 - **.serialize_lopdf_doc()** (6 connections) — `crates/pede-ef-ui/src/app.rs`
 - **show_add_link_modal()** (6 connections) — `crates/pede-ef-ui/src/app.rs`
+- **pede-ef-ui/src/lib.rs** (6 connections) — `crates/pede-ef-ui/src/lib.rs`
 - **.duplicate_save_dialog()** (5 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.export_dialog()** (5 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.show_save_modal()** (5 connections) — `crates/pede-ef-ui/src/app.rs`
 - **.show_status_bar()** (5 connections) — `crates/pede-ef-ui/src/app.rs`
 - **Context** (5 connections)
 - **show_calibrate_modal()** (5 connections) — `crates/pede-ef-ui/src/app.rs`
+- **run_gui()** (5 connections) — `crates/pede-ef-ui/src/lib.rs`
+- **codes** (5 connections)
+- **.new_with_options()** (4 connections) — `crates/pede-ef-ui/src/app.rs`
 - **Path** (4 connections)
 - **Ui** (4 connections)
+- **run_gui_with_options()** (4 connections) — `crates/pede-ef-ui/src/lib.rs`
 - **.save_safe_project()** (3 connections) — `crates/pede-ef-ui/src/app.rs`
-- **Workspace Invariants (IconKind, ClipPath, Dual-Toolchain)** (3 connections) — `AGENTS.md`
-- **BTreeMap** (2 connections)
-- **Option** (2 connections)
-- **.on_exit()** (1 connections) — `crates/pede-ef-ui/src/app.rs`
-- **Document** (1 connections)
-- **PathBuf** (1 connections)
-- *... and 9 more nodes in this community*
+- *... and 19 more nodes in this community*
 
 ## Relationships
 
-- [PanelId](PanelId.md) (5 shared connections)
+- [canvas.rs](canvas.rs.md) (8 shared connections)
+- [egui](egui.md) (7 shared connections)
+- [PanelId](PanelId.md) (6 shared connections)
 - [AppState](AppState.md) (4 shared connections)
-- [egui](egui.md) (4 shared connections)
-- [canvas.rs](canvas.rs.md) (4 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (3 shared connections)
-- [export.rs](export.rs.md) (3 shared connections)
+- [engine_tests.rs](engine_tests.rs.md) (4 shared connections)
+- [branding.rs](branding.rs.md) (3 shared connections)
 - [images.rs](images.rs.md) (3 shared connections)
 - [links.rs](links.rs.md) (3 shared connections)
-- [panels/pages.rs](panels-pages.rs.md) (3 shared connections)
-- [icons.rs](icons.rs.md) (3 shared connections)
-- [show_inspector](show_inspector.md) (2 shared connections)
+- [PaperSize](PaperSize.md) (2 shared connections)
 - [svg.rs](svg.rs.md) (2 shared connections)
+- [state.rs](state.rs.md) (2 shared connections)
+- [ops/codes.rs](ops-codes.rs.md) (2 shared connections)
 
 ## Source Files
 
 - `AGENTS.md`
 - `crates/pede-ef-ui/src/app.rs`
+- `crates/pede-ef-ui/src/lib.rs`
 
 ## Audit Trail
 
-- EXTRACTED: 99 (82%)
-- INFERRED: 21 (18%)
+- EXTRACTED: 122 (85%)
+- INFERRED: 22 (15%)
 - AMBIGUOUS: 0 (0%)
 
 ---

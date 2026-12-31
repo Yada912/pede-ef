@@ -1,6 +1,6 @@
 # ops/tables.rs
 
-> 69 nodes
+> 62 nodes
 
 ## Key Concepts
 
@@ -14,7 +14,6 @@
 - **String** (14 connections)
 - **build_table_from_rows()** (12 connections) — `crates/pede-ef-core/src/ops/tables.rs`
 - **TableCellSpan** (11 connections) — `crates/pede-ef-core/src/ops/tables.rs`
-- **mcp_guide.rs** (11 connections) — `crates/pede-ef-ui/src/panels/mcp_guide.rs`
 - **extract_tables_from_runs()** (8 connections) — `crates/pede-ef-core/src/ops/tables.rs`
 - **.col_count()** (8 connections) — `crates/pede-ef-core/src/ops/tables.rs`
 - **table_to_xlsx_bytes()** (8 connections) — `crates/pede-ef-core/src/ops/tables.rs`
@@ -29,31 +28,31 @@
 - **build_worksheet_xml()** (6 connections) — `crates/pede-ef-core/src/ops/tables.rs`
 - **consolidate_row_fragments()** (6 connections) — `crates/pede-ef-core/src/ops/tables.rs`
 - **extract_table_rules_from_vectors()** (6 connections) — `crates/pede-ef-core/src/ops/tables.rs`
-- *... and 44 more nodes in this community*
+- **.normalize_grid()** (6 connections) — `crates/pede-ef-core/src/ops/tables.rs`
+- *... and 37 more nodes in this community*
 
 ## Relationships
 
-- [egui](egui.md) (6 shared connections)
 - [Option](Option.md) (4 shared connections)
-- [icons.rs](icons.rs.md) (4 shared connections)
-- [AppState](AppState.md) (3 shared connections)
-- [show_inspector](show_inspector.md) (3 shared connections)
-- [show_formulas_panel](show_formulas_panel.md) (3 shared connections)
-- [vectors.rs](vectors.rs.md) (2 shared connections)
+- [egui](egui.md) (3 shared connections)
+- [panel_section_card](panel_section_card.md) (3 shared connections)
+- [AppState](AppState.md) (2 shared connections)
+- [PdfDocumentHandle](PdfDocumentHandle.md) (2 shared connections)
+- [toolbar.rs](toolbar.rs.md) (2 shared connections)
+- [canvas.rs](canvas.rs.md) (2 shared connections)
 - [serde](serde.md) (1 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (1 shared connections)
-- [canvas.rs](canvas.rs.md) (1 shared connections)
-- [atomic_write](atomic_write.md) (1 shared connections)
+- [ThemeManager](ThemeManager.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
+- [small_icon_button](small_icon_button.md) (1 shared connections)
 
 ## Source Files
 
 - `crates/pede-ef-core/src/ops/tables.rs`
-- `crates/pede-ef-ui/src/panels/mcp_guide.rs`
 - `crates/pede-ef-ui/src/panels/tables.rs`
 
 ## Audit Trail
 
-- EXTRACTED: 231 (93%)
+- EXTRACTED: 216 (93%)
 - INFERRED: 17 (7%)
 - AMBIGUOUS: 0 (0%)
 

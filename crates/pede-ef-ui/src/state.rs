@@ -2776,6 +2776,9 @@ impl AppState {
     }
 
     pub fn start_presentation(&mut self, from_current_page: bool) {
+        if self.scanner_state.is_streaming() {
+            self.scanner_state.stop_camera();
+        }
         if !self.presentation.active {
             let prev_fs = self.window_fullscreen;
             self.presentation.enter(prev_fs);

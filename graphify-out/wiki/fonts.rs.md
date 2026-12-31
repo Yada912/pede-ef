@@ -1,11 +1,10 @@
 # fonts.rs
 
-> 63 nodes
+> 54 nodes
 
 ## Key Concepts
 
 - **fonts.rs** (47 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
-- **fonts_links_sign_meta.rs** (20 connections) — `crates/pede-ef-ui/src/panels/fonts_links_sign_meta.rs`
 - **generate_font_set_package()** (17 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **inspect_fonts()** (17 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **String** (16 connections)
@@ -13,7 +12,6 @@
 - **analyze_font_charset_and_format()** (12 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **show_fonts_panel()** (12 connections) — `crates/pede-ef-ui/src/panels/fonts_links_sign_meta.rs`
 - **Option** (11 connections)
-- **show_glyph_char_grid()** (10 connections) — `crates/pede-ef-ui/src/panels/fonts_links_sign_meta.rs`
 - **extract_font_binary()** (9 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **parse_sfnt_cmap_codepoints()** (9 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **BTreeSet** (9 connections)
@@ -28,23 +26,25 @@
 - **draw_bitmap_text()** (6 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **evaluate_keyboard_languages()** (6 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
 - **ctm_text_runs_invisible_filter_and_font_language_coverage()** (6 connections) — `crates/pede-ef-core/tests/engine_tests.rs`
-- **Ui** (6 connections)
-- *... and 38 more nodes in this community*
+- **FontSetArtifact** (5 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
+- **build_handoff_html()** (5 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
+- **detect_sfnt_extension()** (5 connections) — `crates/pede-ef-core/src/ops/fonts.rs`
+- *... and 29 more nodes in this community*
 
 ## Relationships
 
-- [String](String.md) (7 shared connections)
-- [AppState](AppState.md) (6 shared connections)
-- [engine_tests.rs](engine_tests.rs.md) (5 shared connections)
-- [save_document_to_bytes](save_document_to_bytes.md) (4 shared connections)
-- [state.rs](state.rs.md) (3 shared connections)
-- [atomic_write](atomic_write.md) (3 shared connections)
-- [show_inspector](show_inspector.md) (3 shared connections)
-- [egui](egui.md) (3 shared connections)
-- [links.rs](links.rs.md) (3 shared connections)
-- [metadata.rs](metadata.rs.md) (3 shared connections)
-- [ThemeManager](ThemeManager.md) (3 shared connections)
-- [sign.rs](sign.rs.md) (2 shared connections)
+- [String](String.md) (8 shared connections)
+- [fonts_links_sign_meta.rs](fonts_links_sign_meta.rs.md) (7 shared connections)
+- [render_tests.rs](render_tests.rs.md) (4 shared connections)
+- [engine_tests.rs](engine_tests.rs.md) (4 shared connections)
+- [canvas.rs](canvas.rs.md) (3 shared connections)
+- [AppState](AppState.md) (2 shared connections)
+- [ThemeManager](ThemeManager.md) (2 shared connections)
+- [state.rs](state.rs.md) (1 shared connections)
+- [error.rs](error.rs.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
+- [PaperSize](PaperSize.md) (1 shared connections)
+- [serde](serde.md) (1 shared connections)
 
 ## Source Files
 
@@ -54,8 +54,8 @@
 
 ## Audit Trail
 
-- EXTRACTED: 197 (87%)
-- INFERRED: 30 (13%)
+- EXTRACTED: 165 (87%)
+- INFERRED: 24 (13%)
 - AMBIGUOUS: 0 (0%)
 
 ---

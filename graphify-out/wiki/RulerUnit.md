@@ -1,12 +1,11 @@
 # RulerUnit
 
-> 12 nodes
+> 11 nodes
 
 ## Key Concepts
 
 - **RulerUnit** (8 connections) — `crates/pede-ef-ui/src/state.rs`
 - **PaperUnit** (6 connections) — `crates/pede-ef-ui/src/state.rs`
-- **Self** (4 connections)
 - **.format_val()** (3 connections) — `crates/pede-ef-ui/src/state.rs`
 - **.ALL** (2 connections) — `crates/pede-ef-ui/src/state.rs`
 - **.from_pt()** (2 connections) — `crates/pede-ef-ui/src/state.rs`
@@ -21,8 +20,7 @@
 
 - [state.rs](state.rs.md) (4 shared connections)
 - [AppState](AppState.md) (2 shared connections)
-- [.new](new.md) (1 shared connections)
-- [.refresh_page_inspection](refresh_page_inspection.md) (1 shared connections)
+- [.new](new.md) (2 shared connections)
 
 ## Source Files
 
@@ -30,7 +28,7 @@
 
 ## Audit Trail
 
-- EXTRACTED: 21 (100%)
+- EXTRACTED: 19 (100%)
 - INFERRED: 0 (0%)
 - AMBIGUOUS: 0 (0%)
 

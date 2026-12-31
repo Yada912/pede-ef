@@ -1,6 +1,6 @@
 # ShortcutRegistry
 
-> 36 nodes
+> 38 nodes
 
 ## Key Concepts
 
@@ -29,26 +29,28 @@
 - **normalize_key_name()** (3 connections) — `crates/pede-ef-ui/src/shortcuts.rs`
 - **Context** (3 connections)
 - **Path** (3 connections)
-- *... and 11 more nodes in this community*
+- *... and 13 more nodes in this community*
 
 ## Relationships
 
+- [state.rs](state.rs.md) (2 shared connections)
 - [egui](egui.md) (2 shared connections)
 - [AppState](AppState.md) (1 shared connections)
-- [state.rs](state.rs.md) (1 shared connections)
 - [serde](serde.md) (1 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
+- [panel_section_card](panel_section_card.md) (1 shared connections)
+- [mod_manifest.rs](mod_manifest.rs.md) (1 shared connections)
 - [PanelId](PanelId.md) (1 shared connections)
-- [show_formulas_panel](show_formulas_panel.md) (1 shared connections)
-- [ThemeManager](ThemeManager.md) (1 shared connections)
+- [engine_tests.rs](engine_tests.rs.md) (1 shared connections)
 
 ## Source Files
 
+- `AGENTS.md`
 - `crates/pede-ef-ui/src/shortcuts.rs`
 
 ## Audit Trail
 
-- EXTRACTED: 92 (99%)
+- EXTRACTED: 96 (99%)
 - INFERRED: 1 (1%)
 - AMBIGUOUS: 0 (0%)
 

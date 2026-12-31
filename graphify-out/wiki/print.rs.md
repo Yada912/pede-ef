@@ -37,11 +37,10 @@
 - [show_print_modal](show_print_modal.md) (13 shared connections)
 - [PrintSettings](PrintSettings.md) (10 shared connections)
 - [PrintDialogState](PrintDialogState.md) (8 shared connections)
-- [egui](egui.md) (2 shared connections)
+- [egui](egui.md) (3 shared connections)
 - [AppState](AppState.md) (1 shared connections)
 - [fs_props.rs](fs_props.rs.md) (1 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (1 shared connections)
-- [fallback.rs](fallback.rs.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
 
 ## Source Files
 

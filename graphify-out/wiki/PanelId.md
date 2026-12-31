@@ -1,6 +1,6 @@
 # PanelId
 
-> 68 nodes
+> 72 nodes
 
 ## Key Concepts
 
@@ -28,33 +28,35 @@
 - **.dock_leaf_rect_for()** (5 connections) — `crates/pede-ef-ui/src/layout.rs`
 - **.load_or_default()** (5 connections) — `crates/pede-ef-ui/src/layout.rs`
 - **.preset_default()** (5 connections) — `crates/pede-ef-ui/src/layout.rs`
-- **ToolbarEdge** (4 connections) — `crates/pede-ef-ui/src/layout.rs`
-- *... and 43 more nodes in this community*
+- **render_panel_contents()** (5 connections) — `crates/pede-ef-ui/src/panels/mod.rs`
+- *... and 47 more nodes in this community*
 
 ## Relationships
 
-- [AppState](AppState.md) (8 shared connections)
-- [state.rs](state.rs.md) (6 shared connections)
-- [app.rs](app.rs.md) (5 shared connections)
-- [Option](Option.md) (5 shared connections)
-- [egui](egui.md) (3 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (3 shared connections)
+- [AppState](AppState.md) (12 shared connections)
+- [app.rs](app.rs.md) (6 shared connections)
+- [state.rs](state.rs.md) (3 shared connections)
+- [.new](new.md) (2 shared connections)
+- [Option](Option.md) (2 shared connections)
+- [egui](egui.md) (2 shared connections)
 - [ThemeManager](ThemeManager.md) (1 shared connections)
-- [RenderWorker](RenderWorker.md) (1 shared connections)
+- [CommandRegistry](CommandRegistry.md) (1 shared connections)
+- [branding.rs](branding.rs.md) (1 shared connections)
 - [serde](serde.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
 - [ShortcutRegistry](ShortcutRegistry.md) (1 shared connections)
 
 ## Source Files
 
-- `AGENTS.md`
 - `crates/pede-ef-plugin-api/src/commands.rs`
 - `crates/pede-ef-ui/src/layout.rs`
+- `crates/pede-ef-ui/src/panels/mod.rs`
 - `crates/pede-ef-ui/src/state.rs`
 
 ## Audit Trail
 
-- EXTRACTED: 184 (99%)
-- INFERRED: 2 (1%)
+- EXTRACTED: 191 (98%)
+- INFERRED: 3 (2%)
 - AMBIGUOUS: 0 (0%)
 
 ---

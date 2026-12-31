@@ -27,13 +27,12 @@
 ## Relationships
 
 - [AppState](AppState.md) (10 shared connections)
-- [icons.rs](icons.rs.md) (3 shared connections)
+- [canvas.rs](canvas.rs.md) (4 shared connections)
 - [egui](egui.md) (3 shared connections)
-- [VisualPageObject](VisualPageObject.md) (2 shared connections)
+- [small_icon_button](small_icon_button.md) (2 shared connections)
 - [state.rs](state.rs.md) (1 shared connections)
-- [guide_about.rs](guide_about.rs.md) (1 shared connections)
-- [canvas.rs](canvas.rs.md) (1 shared connections)
-- [show_formulas_panel](show_formulas_panel.md) (1 shared connections)
+- [ThemeManager](ThemeManager.md) (1 shared connections)
+- [panel_section_card](panel_section_card.md) (1 shared connections)
 
 ## Source Files
 

@@ -28,18 +28,17 @@
 - **Result** (2 connections)
 - **SetFileAttributesW()** (2 connections) — `crates/pede-ef-core/src/ops/fs_props.rs`
 - **unix_to_filetime()** (2 connections) — `crates/pede-ef-core/src/ops/fs_props.rs`
-- **chrono** (2 connections)
+- **ptr** (2 connections)
 - *... and 12 more nodes in this community*
 
 ## Relationships
 
-- [metadata.rs](metadata.rs.md) (4 shared connections)
-- [.new](new.md) (2 shared connections)
-- [AppState](AppState.md) (1 shared connections)
-- [atomic_write](atomic_write.md) (1 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (1 shared connections)
+- [engine_tests.rs](engine_tests.rs.md) (4 shared connections)
+- [AppState](AppState.md) (3 shared connections)
+- [error.rs](error.rs.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
 - [serde](serde.md) (1 shared connections)
-- [fonts.rs](fonts.rs.md) (1 shared connections)
+- [fonts_links_sign_meta.rs](fonts_links_sign_meta.rs.md) (1 shared connections)
 - [state.rs](state.rs.md) (1 shared connections)
 - [print.rs](print.rs.md) (1 shared connections)
 

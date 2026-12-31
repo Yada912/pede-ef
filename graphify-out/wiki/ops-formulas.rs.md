@@ -1,11 +1,12 @@
 # ops/formulas.rs
 
-> 32 nodes
+> 34 nodes
 
 ## Key Concepts
 
 - **ops/formulas.rs** (27 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
 - **String** (17 connections)
+- **show_formulas_panel()** (15 connections) — `crates/pede-ef-ui/src/panels/formulas.rs`
 - **latex_to_unicode()** (11 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
 - **extract_formulas_from_spans()** (10 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
 - **format_formula()** (10 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
@@ -28,26 +29,31 @@
 - **map_sup_char()** (3 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
 - **normalize_unicode_to_latex_tokens()** (3 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
 - **spans_intersect_region()** (3 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
-- **looks_like_math_text()** (2 connections) — `crates/pede-ef-core/src/ops/formulas.rs`
-- *... and 7 more nodes in this community*
+- *... and 9 more nodes in this community*
 
 ## Relationships
 
-- [show_formulas_panel](show_formulas_panel.md) (3 shared connections)
-- [AppState](AppState.md) (2 shared connections)
+- [AppState](AppState.md) (3 shared connections)
+- [panel_section_card](panel_section_card.md) (3 shared connections)
+- [canvas.rs](canvas.rs.md) (2 shared connections)
+- [toolbar.rs](toolbar.rs.md) (2 shared connections)
 - [serde](serde.md) (1 shared connections)
-- [pede-ef-plugin-api/src/theme.rs](pede-ef-plugin-api-src-theme.rs.md) (1 shared connections)
+- [CachedFrame](CachedFrame.md) (1 shared connections)
 - [pede-ef Portable PDF Editor & Automation Suite](pede-ef_Portable_PDF_Editor_&_Automation_Suite.md) (1 shared connections)
 - [Option](Option.md) (1 shared connections)
+- [egui](egui.md) (1 shared connections)
+- [svg.rs](svg.rs.md) (1 shared connections)
+- [small_icon_button](small_icon_button.md) (1 shared connections)
 
 ## Source Files
 
 - `crates/pede-ef-core/src/ops/formulas.rs`
+- `crates/pede-ef-ui/src/panels/formulas.rs`
 
 ## Audit Trail
 
-- EXTRACTED: 91 (96%)
-- INFERRED: 4 (4%)
+- EXTRACTED: 94 (88%)
+- INFERRED: 13 (12%)
 - AMBIGUOUS: 0 (0%)
 
 ---

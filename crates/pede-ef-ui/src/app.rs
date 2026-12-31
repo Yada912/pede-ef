@@ -1378,6 +1378,7 @@ impl eframe::App for PedeEfApp {
     }
 
     fn on_exit(&mut self) {
+        self.state.scanner_state.stop_camera();
         let layout_path = crate::theme::portable_root().join("workspace_layout.json");
         self.state.layout.save(&layout_path);
     }

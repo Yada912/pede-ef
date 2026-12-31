@@ -1,54 +1,41 @@
-# show_active_canvas_pane
+# show_active_canvas_pane()
 
-> 19 nodes
+> God node · 31 connections · `crates/pede-ef-ui/src/canvas.rs`
 
-## Key Concepts
+**Community:** [canvas.rs](canvas.rs.md)
 
-- **show_active_canvas_pane()** (31 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **Rect** (15 connections)
-- **handle_page_click()** (14 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **Pos2** (8 connections)
-- **hit_test_transform_handle()** (7 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **handle_measure_click()** (6 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **preview_polygon_pts()** (6 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **HandleDragState** (5 connections) — `crates/pede-ef-ui/src/state.rs`
-- **object_hits_lasso()** (5 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **selection_handle_rects()** (5 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **TransformHandleKind** (4 connections) — `crates/pede-ef-ui/src/state.rs`
-- **commit_measure_segment()** (4 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **page_screen_to_pdf()** (4 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **compute_drag_rotation_deg()** (3 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **compute_resized_bounds()** (3 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **page_pdf_to_screen()** (3 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **point_in_polygon()** (3 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **snap_measure_angle()** (3 connections) — `crates/pede-ef-ui/src/canvas.rs`
-- **Vec** (2 connections)
+## Connections by Relation
 
-## Relationships
+### calls
+- [to_color32()](to_color32.md) `INFERRED`
+- show_object_context_menu() `EXTRACTED`
+- handle_page_click() `EXTRACTED`
+- page_dimensions_pt() `INFERRED`
+- draw_drop_overlay() `INFERRED`
+- render_split_pane() `EXTRACTED`
+- draw_four_edge_rulers() `EXTRACTED`
+- show_canvas() `EXTRACTED`
+- hit_test_visual_object() `EXTRACTED`
+- apply_object_transform() `EXTRACTED`
+- draw_box_ocr_overlay() `EXTRACTED`
+- paint_layout_sibling_pages() `EXTRACTED`
+- draw_measurements() `EXTRACTED`
+- show_inline_text_editor() `EXTRACTED`
+- hit_test_transform_handle() `EXTRACTED`
+- select_visual_object() `EXTRACTED`
+- preview_polygon_pts() `EXTRACTED`
+- handle_measure_click() `EXTRACTED`
+- selection_handle_rects() `EXTRACTED`
+- is_page_background_obj() `EXTRACTED`
+- *…and 7 more `calls` connection(s) not listed (lowest-degree first to go)*
 
-- [canvas.rs](canvas.rs.md) (34 shared connections)
-- [VisualPageObject](VisualPageObject.md) (8 shared connections)
-- [AppState](AppState.md) (5 shared connections)
-- [state.rs](state.rs.md) (3 shared connections)
-- [show_inspector](show_inspector.md) (2 shared connections)
-- [images.rs](images.rs.md) (1 shared connections)
-- [text.rs](text.rs.md) (1 shared connections)
-- [sign.rs](sign.rs.md) (1 shared connections)
-- [icons.rs](icons.rs.md) (1 shared connections)
-- [guide_about.rs](guide_about.rs.md) (1 shared connections)
-- [page_id_at](page_id_at.md) (1 shared connections)
-- [draw_drop_overlay](draw_drop_overlay.md) (1 shared connections)
+### contains
+- [canvas.rs](canvas.rs.md) `EXTRACTED`
 
-## Source Files
-
-- `crates/pede-ef-ui/src/canvas.rs`
-- `crates/pede-ef-ui/src/state.rs`
-
-## Audit Trail
-
-- EXTRACTED: 87 (92%)
-- INFERRED: 8 (8%)
-- AMBIGUOUS: 0 (0%)
+### references
+- [AppState](AppState.md) `EXTRACTED`
+- Ui `EXTRACTED`
+- Color32 `EXTRACTED`
 
 ---
 

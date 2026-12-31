@@ -4,7 +4,7 @@
 
 ## Key Concepts
 
-- **widgets.rs** (24 connections) — `crates/pede-ef-ui/src/widgets.rs`
+- **widgets.rs** (25 connections) — `crates/pede-ef-ui/src/widgets.rs`
 - **figma_number_field()** (8 connections) — `crates/pede-ef-ui/src/widgets.rs`
 - **Option** (7 connections)
 - **parse_expr()** (6 connections) — `crates/pede-ef-ui/src/widgets.rs`
@@ -25,9 +25,9 @@
 ## Relationships
 
 - [egui](egui.md) (6 shared connections)
-- [show_formulas_panel](show_formulas_panel.md) (6 shared connections)
-- [show_inspector](show_inspector.md) (3 shared connections)
-- [draw_drop_overlay](draw_drop_overlay.md) (1 shared connections)
+- [panel_section_card](panel_section_card.md) (6 shared connections)
+- [canvas.rs](canvas.rs.md) (4 shared connections)
+- [scanner.rs](scanner.rs.md) (1 shared connections)
 - [AppState](AppState.md) (1 shared connections)
 
 ## Source Files
@@ -36,7 +36,7 @@
 
 ## Audit Trail
 
-- EXTRACTED: 51 (96%)
+- EXTRACTED: 52 (96%)
 - INFERRED: 2 (4%)
 - AMBIGUOUS: 0 (0%)
 
